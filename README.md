@@ -162,6 +162,7 @@ BACKEND_ENV_FILE=backend/.env.local bash scripts/run_server.sh
 | `SQLITE_DB_PATH` | SQLite 文件 |
 | `OPENWEBUI_*` | OpenWebUI JWT 校验 |
 | `ALGORITHM_*` | 正式算法地址、开发测试地址和超时 |
+| `FIXED_GENERATION_STRATEGY_FILES` | 可选 JSON 映射：为指定生成模型读取本机固定分区文件，跳过策略 HTTP |
 | `PROMETHEUS_URL`, `ASCEND_IPS` | 指标源和设备类型 |
 | `MODELSPLIT_DEV_ROOT`, `MODELSPLIT_PYTHON_BIN` | cloud decode 代码和 Python |
 | `CLOUD_SLOT_*` | slot 数量、HTTP/gRPC 端口、设备和回收时间 |
@@ -172,6 +173,13 @@ BACKEND_ENV_FILE=backend/.env.local bash scripts/run_server.sh
 `embeddings` 与 `text_classification`，正式部署为 `encrypted + fixed_bert_encoder`；
 它仍经过资源预检查、slot 分配、加载、完整性确认和回收，但不会调用 Llama/Qwen
 切分算法。
+
+生成模型也可临时使用固定配置：`FIXED_GENERATION_STRATEGY_FILES` 默认 `{}`，保持
+原有动态策略。部署时可将两个 8B 名称映射到各自的 ModelSplit 分区 JSON 绝对路径，
+模型仍可选择并完整走调度、加载和推理，目录/API 会标记 `fixed_layer_wise`。
+缺失或非法配置会使任务失败，不自动回退请求算法服务；BERT 保留内置固定协议，
+其他未配置的生成模型仍请求动态策略。示例与恢复方式见
+[生成模型固定切分配置](docs/FIXED_GENERATION_STRATEGIES.md)。
 
 当前 scheduler catalog 与 ModelSplit runtime 的关系如下：
 

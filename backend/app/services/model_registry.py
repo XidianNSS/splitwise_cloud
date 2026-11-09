@@ -1,3 +1,9 @@
+import json
+from pathlib import Path
+
+from app.core.config import settings
+
+
 MODEL_REGISTRY = {
     "meta-llama-3.1-8b-instruct": {
         "architecture": "llama",
@@ -89,16 +95,44 @@ def list_model_catalog() -> list[dict]:
             "capability": capability,
             "capabilities": list(spec.get("capabilities", [capability])),
             "deployment_mode": spec.get("deployment_mode", "standard"),
-            "strategy_kind": spec.get("strategy_kind", "algorithm"),
+            "strategy_kind": runtime_strategy_kind(key),
         })
     return catalog
 
 
 def uses_fixed_runtime_strategy(model_type_key: str) -> bool:
-    return (
-        MODEL_REGISTRY[model_type_key].get("strategy_kind", "algorithm")
-        != "algorithm"
-    )
+    return runtime_strategy_kind(model_type_key) != "algorithm"
+
+
+def fixed_generation_strategy_files() -> dict[str, Path]:
+    """Validate configured overrides without changing the model catalog defaults."""
+    raw = json.loads(settings.FIXED_GENERATION_STRATEGY_FILES or "{}")
+    if not isinstance(raw, dict):
+        raise ValueError("FIXED_GENERATION_STRATEGY_FILES must be a JSON object")
+    result: dict[str, Path] = {}
+    for model_name, value in raw.items():
+        key = resolve_model_type_key(model_name)
+        if key is None:
+            raise ValueError(f"Unknown fixed-strategy model: {model_name!r}")
+        spec = MODEL_REGISTRY[key]
+        if spec.get("capability", "generation") != "generation":
+            raise ValueError("Fixed generation files cannot override the BERT encoder protocol")
+        if key in result:
+            raise ValueError(f"Duplicate fixed-strategy model: {model_name!r}")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Fixed generation strategy paths must be nonempty strings")
+        path = Path(value)
+        if not path.is_absolute():
+            raise ValueError("Fixed generation strategy paths must be absolute")
+        result[key] = path
+    return result
+
+
+def runtime_strategy_kind(model_type_key: str) -> str:
+    configured = fixed_generation_strategy_files()
+    if model_type_key in configured:
+        return "fixed_layer_wise"
+    return MODEL_REGISTRY[model_type_key].get("strategy_kind", "algorithm")
 
 
 def build_fixed_runtime_decision(model_type: str, model_type_key: str) -> dict:

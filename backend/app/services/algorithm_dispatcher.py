@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.services.model_registry import (
     MODEL_REGISTRY,
     build_fixed_runtime_decision,
+    fixed_generation_strategy_files,
     uses_fixed_runtime_strategy,
     resolve_model_type_key,
 )
@@ -191,7 +192,21 @@ async def resolve_runtime_decision(
     model_type_key: str,
     raw_input_json: dict,
 ) -> dict:
-    """Resolve either a deterministic protocol or an algorithm decision."""
+    """Resolve a configured fixed layout, a fixed encoder protocol, or policy HTTP."""
+    fixed_path = fixed_generation_strategy_files().get(model_type_key)
+    if fixed_path is not None:
+        # Missing/malformed files are errors. Never silently fall back to HTTP.
+        payload = json.loads(fixed_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("Fixed generation strategy must contain a JSON object")
+        decision = normalize_algorithm_decision(model_type, payload)
+        decision.update(
+            strategy_kind="fixed_layer_wise",
+            capability="generation",
+            deployment_mode=MODEL_REGISTRY[model_type_key].get("deployment_mode", "standard"),
+        )
+        logger.info("使用本地固定切分配置，跳过切分算法服务: task_id=%s model=%s", task_id, model_type)
+        return decision
     if uses_fixed_runtime_strategy(model_type_key):
         decision = build_fixed_runtime_decision(model_type, model_type_key)
         logger.info(

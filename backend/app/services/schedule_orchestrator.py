@@ -1693,7 +1693,7 @@ async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_sessi
             task,
             phase_progress=60,
             message=(
-                "BERT 固定编码协议已生成，正在准备边云加载策略"
+                "正在读取固定切分配置，准备边云加载策略"
                 if fixed_strategy
                 else "策略输入 JSON 已生成，正在请求切分策略模型"
             ),
@@ -1724,7 +1724,7 @@ async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_sessi
             phase="loading",
             phase_progress=0,
             message=(
-                "BERT 固定编码协议已确认，准备下发模型启动请求"
+                "固定切分配置已确认，准备下发模型启动请求"
                 if fixed_strategy
                 else "切分策略计算完成，准备下发模型启动请求"
             ),
