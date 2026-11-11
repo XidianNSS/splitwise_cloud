@@ -83,6 +83,12 @@ def normalize_algorithm_decision(model_type: str, payload: dict) -> dict:
     model_key = resolve_model_type_key(model_type)
     spec = MODEL_REGISTRY.get(model_key, {})
     response_model = str(payload.get("model_type") or model_type)
+    # The deployed policy API returns the official HF repository identifier.
+    # Only known aliases are accepted; base and instruct remain distinct models.
+    response_model = {
+        "meta-llama/llama-3.2-3b": "Llama-3.2-3B",
+        "meta-llama/llama-3.2-3b-instruct": "Llama-3.2-3B-Instruct",
+    }.get(response_model.strip().lower(), response_model)
     if model_key and resolve_model_type_key(response_model) != model_key:
         raise ValueError("算法模块返回的 model_type 与请求不一致")
     normalized_layers = []
