@@ -146,3 +146,19 @@ class DeepSeek8BSchedulerTest(unittest.TestCase):
                     model_type_key=self.key, edge_metrics=metrics["edge"], cloud_metrics=metrics["cloud"],
                 )
                 self.assertEqual(len(failures), 1)
+
+    def test_cloud_admission_accepts_20_gib_and_rejects_one_mib_less(self):
+        with patch("app.services.runtime_startup_admission.settings.MODEL_STARTUP_RESOURCE_CHECK_ENABLED", True):
+            edge = {"gpu_mem_total_mb": 24576, "gpu_mem_used_mb": 8192}
+            for free_mb, accepted in ((20480, True), (20479, False), (24521, True)):
+                with self.subTest(free_mb=free_mb):
+                    failures = check_runtime_startup_resources(
+                        model_type_key=self.key, edge_metrics=edge,
+                        cloud_metrics={"gpu_mem_total_mb": 32768, "gpu_mem_used_mb": 32768 - free_mb},
+                    )
+                    self.assertEqual(not failures, accepted)
+                    if failures:
+                        self.assertIn("云端设备", failures[0])
+                        self.assertIn("required=20480.00", failures[0])
+            self.assertEqual(MODEL_REGISTRY[self.key]["edge_min_free_gpu_mem_mb"], 16384)
+            self.assertEqual(MODEL_REGISTRY["meta-llama-3.1-8b-instruct"]["cloud_min_free_gpu_mem_mb"], 24576)
