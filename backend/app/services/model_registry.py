@@ -14,7 +14,7 @@ MODEL_REGISTRY = {
         "intermediate_size": 14336,
         "vocab_size": 128256,
         "edge_min_free_gpu_mem_mb": 16384,
-        "cloud_min_free_gpu_mem_mb": 24576,
+        "cloud_min_free_gpu_mem_mb": 20480,
     },
     "deepseek-r1-distill-llama-8b": {
         "architecture": "llama",

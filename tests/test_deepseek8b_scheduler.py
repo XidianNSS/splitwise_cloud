@@ -161,4 +161,4 @@ class DeepSeek8BSchedulerTest(unittest.TestCase):
                         self.assertIn("云端设备", failures[0])
                         self.assertIn("required=20480.00", failures[0])
             self.assertEqual(MODEL_REGISTRY[self.key]["edge_min_free_gpu_mem_mb"], 16384)
-            self.assertEqual(MODEL_REGISTRY["meta-llama-3.1-8b-instruct"]["cloud_min_free_gpu_mem_mb"], 24576)
+            self.assertEqual(MODEL_REGISTRY["meta-llama-3.1-8b-instruct"]["cloud_min_free_gpu_mem_mb"], 20480)

@@ -62,7 +62,7 @@ class MetaLlama31SchedulerTest(unittest.TestCase):
             self.assertEqual(check_runtime_startup_resources(
                 model_type_key=self.key, edge_metrics=sufficient, cloud_metrics=sufficient,
             ), [])
-            for role, low_memory in (("edge", 16000), ("cloud", 24000)):
+            for role, low_memory in (("edge", 16000), ("cloud", 20479)):
                 with self.subTest(role=role):
                     metrics = {"edge": sufficient, "cloud": sufficient}
                     metrics[role] = {"gpu_mem_total_mb": low_memory}
@@ -70,3 +70,16 @@ class MetaLlama31SchedulerTest(unittest.TestCase):
                         model_type_key=self.key, edge_metrics=metrics["edge"], cloud_metrics=metrics["cloud"],
                     )
                     self.assertEqual(len(failures), 1)
+
+    def test_cloud_admission_accepts_twenty_gib_boundary(self):
+        with patch("app.services.runtime_startup_admission.settings.MODEL_STARTUP_RESOURCE_CHECK_ENABLED", True):
+            for free_mb, accepted in ((20479, False), (20480, True), (24521, True)):
+                with self.subTest(free_mb=free_mb):
+                    failures = check_runtime_startup_resources(
+                        model_type_key=self.key,
+                        edge_metrics={"gpu_mem_total_mb": 24576, "gpu_mem_used_mb": 8192},
+                        cloud_metrics={"gpu_mem_total_mb": 32768, "gpu_mem_used_mb": 32768-free_mb},
+                    )
+                    self.assertEqual(not failures, accepted)
+            self.assertEqual(MODEL_REGISTRY[self.key]["edge_min_free_gpu_mem_mb"], 16384)
+            self.assertEqual(MODEL_REGISTRY["llama-3.2-3b-instruct"]["cloud_min_free_gpu_mem_mb"], 12288)
