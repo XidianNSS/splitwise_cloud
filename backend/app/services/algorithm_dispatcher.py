@@ -14,6 +14,11 @@ from app.services.model_registry import (
 
 logger = logging.getLogger("AlgorithmDispatcher")
 
+POLICY_MODEL_IDENTIFIERS = {
+    "llama-3.2-3b": "meta-llama/Llama-3.2-3B",
+    "llama-3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
+}
+
 DEFAULT_PROMPT_LEN = 96
 
 
@@ -46,7 +51,7 @@ def build_algorithm_request_payload(
 ) -> dict:
     model_spec = MODEL_REGISTRY[model_type_key]
     return {
-        "model_type": model_type,
+        "model_type": POLICY_MODEL_IDENTIFIERS.get(model_type_key, model_type),
         "prompt_len": DEFAULT_PROMPT_LEN,
         "env": {
             "edge": {
@@ -85,10 +90,9 @@ def normalize_algorithm_decision(model_type: str, payload: dict) -> dict:
     response_model = str(payload.get("model_type") or model_type)
     # The deployed policy API returns the official HF repository identifier.
     # Only known aliases are accepted; base and instruct remain distinct models.
-    response_model = {
-        "meta-llama/llama-3.2-3b": "Llama-3.2-3B",
-        "meta-llama/llama-3.2-3b-instruct": "Llama-3.2-3B-Instruct",
-    }.get(response_model.strip().lower(), response_model)
+    response_model = {value.lower(): key for key, value in POLICY_MODEL_IDENTIFIERS.items()}.get(
+        response_model.strip().lower(), response_model
+    )
     if model_key and resolve_model_type_key(response_model) != model_key:
         raise ValueError("算法模块返回的 model_type 与请求不一致")
     normalized_layers = []
