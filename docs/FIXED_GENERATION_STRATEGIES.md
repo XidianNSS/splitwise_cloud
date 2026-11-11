@@ -28,4 +28,7 @@ FIXED_GENERATION_STRATEGY_FILES='{"DeepSeek-R1-Distill-Llama-8B":"/home/nss-d/wy
 `{}`，重新受控启动后生效。策略已保存在任务快照中，修改设置不改变已加载任务。
 
 CPU回归覆盖模型可选API、三模型无算法请求、原策略默认行为、文件内容应用、非法
-映射/文件拒绝、任务策略持久化和策略展示。这里不声明新的GPU推理或正式切换验收。
+映射/文件拒绝、任务策略持久化和策略展示。这些CPU检查本身不代表GPU验收。
+
+2026-11-11后续正式双CUDA基础功能验收已通过，范围和限制见
+[FORMAL_ACCEPTANCE_20261111.md](FORMAL_ACCEPTANCE_20261111.md)。
