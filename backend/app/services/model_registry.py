@@ -27,7 +27,7 @@ MODEL_REGISTRY = {
         # BF16 weights are about 15 GiB. Reserve capacity for runtime/cache
         # overhead; these startup bounds are not a long-context memory guarantee.
         "edge_min_free_gpu_mem_mb": 16384,
-        "cloud_min_free_gpu_mem_mb": 24576,
+        "cloud_min_free_gpu_mem_mb": 20480,
     },
     "llama-3.2-3b": {
         "architecture": "llama",
