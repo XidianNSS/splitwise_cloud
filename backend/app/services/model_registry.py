@@ -5,6 +5,13 @@ from app.core.config import settings
 
 
 MODEL_REGISTRY = {
+    "llama-3.2-1b-instruct": {
+        "architecture": "llama", "num_hidden_layers": 16,
+        "num_attention_heads": 32, "num_key_value_heads": 8,
+        "hidden_size": 2304, "head_dim": 64, "intermediate_size": 8192,
+        "vocab_size": 128256, "deployment_mode": "encrypted",
+        "edge_min_free_gpu_mem_mb": 10240, "cloud_min_free_gpu_mem_mb": 10240,
+    },
     "meta-llama-3.1-8b-instruct": {
         "architecture": "llama",
         "num_hidden_layers": 32,
@@ -43,11 +50,14 @@ MODEL_REGISTRY = {
         "architecture": "llama",
         "num_hidden_layers": 28,
         "num_attention_heads": 24,
-        "hidden_size": 3072,
+        "hidden_size": 3312,
+        "head_dim": 128,
+        "num_key_value_heads": 8,
+        "deployment_mode": "encrypted",
         "intermediate_size": 8192,
         "vocab_size": 128256,
-        "edge_min_free_gpu_mem_mb": 12288,
-        "cloud_min_free_gpu_mem_mb": 12288,
+        "edge_min_free_gpu_mem_mb": 20480,
+        "cloud_min_free_gpu_mem_mb": 20480,
     },
     "bert-base-uncased": {
         "architecture": "bert",
@@ -67,6 +77,7 @@ MODEL_REGISTRY = {
 
 
 MODEL_CANONICAL_NAMES = {
+    "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
     "meta-llama-3.1-8b-instruct": "Meta-Llama-3.1-8B-Instruct",
     "deepseek-r1-distill-llama-8b": "DeepSeek-R1-Distill-Llama-8B",
     "llama-3.2-3b": "Llama-3.2-3b",
@@ -75,6 +86,7 @@ MODEL_CANONICAL_NAMES = {
 }
 
 MODEL_RUNTIME_NAMES = {
+    "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
     "meta-llama-3.1-8b-instruct": "Meta-Llama-3.1-8B-Instruct",
     "deepseek-r1-distill-llama-8b": "DeepSeek-R1-Distill-Llama-8B",
     "llama-3.2-3b": "Llama-3.2-3B",

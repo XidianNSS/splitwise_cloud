@@ -323,3 +323,11 @@ python tests/test_algorithm_api.py
 - [云端按可用显存动态选卡开发指导](docs/CLOUD_ACCELERATOR_DYNAMIC_PLACEMENT_DEVELOPMENT_GUIDE.md)（规划文档，功能尚未实现）
 
 `docs/archive/` 仅保存历史方案和迁移记录，不作为当前代码依据。
+
+### Expanded Instruct models
+
+The dual-node deployment replaces old 3B-Instruct artifacts and adds 1B-Instruct.
+Pin both names in `FIXED_GENERATION_STRATEGY_FILES` to the expanded fixed layouts
+in ModelSplit. FP32 admission: 1B 10 GiB per role, 3B 20 GiB per role; these
+startup thresholds are not a long-context memory guarantee. Other model mappings
+remain unchanged.
