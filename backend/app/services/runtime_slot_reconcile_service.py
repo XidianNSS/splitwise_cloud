@@ -494,16 +494,39 @@ async def _reconcile_spawned_cloud_slot(db: Session, slot: RuntimeSlot) -> Runti
     )
 
 
+def _poll_slot_snapshot(slot: RuntimeSlot) -> tuple:
+    return tuple(getattr(slot, name) for name in (
+        'owner_session_id', 'owner_binding_id', 'task_id', 'model_type',
+        'slot_state', 'model_state', 'process_state', 'process_pid',
+        'control_url', 'grpc_target', 'active_request_count',
+        'integrity_status', 'confirmation_status', 'updated_at',
+    ))
+
+
 async def _reconcile_base_or_edge_slot(db: Session, slot: RuntimeSlot) -> RuntimeSlot:
-    session = _get_session(db, slot.owner_session_id)
-    binding = _get_binding(db, slot.owner_binding_id)
-    task = _get_task(db, slot.task_id)
-    binding_released = binding is None or binding.status in _FINISHED_BINDING_STATUSES
-    session_finished = session is None or session.status in _FINISHED_SESSION_STATUSES
-    task_finished = task is not None and task.status in _FINISHED_TASK_STATUSES
+    # Network I/O may overlap a new allocation or an in-progress checkpoint hash.
+    snapshot = _poll_slot_snapshot(slot)
     try:
         state = await fetch_runtime_state(slot)
     except Exception:
+        state = None
+    db.refresh(slot)
+    if snapshot != _poll_slot_snapshot(slot):
+        return slot
+    session = _get_session(db, slot.owner_session_id)
+    binding = _get_binding(db, slot.owner_binding_id)
+    task = _get_task(db, slot.task_id)
+    for record in (session, binding, task):
+        if record is not None:
+            db.refresh(record)
+    binding_released = binding is None or binding.status in _FINISHED_BINDING_STATUSES
+    session_finished = session is None or session.status in _FINISHED_SESSION_STATUSES
+    task_finished = task is not None and task.status in _FINISHED_TASK_STATUSES
+    loading = _slot_is_active_loading(slot, task) and not binding_released and not session_finished
+    if state is None:
+        if loading:
+            # The runtime's own load/confirmation deadline remains authoritative.
+            return slot
         if binding_released or session_finished or task_finished:
             if binding is not None:
                 _release_binding(db, binding)
@@ -516,6 +539,9 @@ async def _reconcile_base_or_edge_slot(db: Session, slot: RuntimeSlot) -> Runtim
             model_state='failed',
             last_used_at=datetime.utcnow(),
         )
+    if loading and (not state.get('ready') or state.get('task_id') != slot.task_id):
+        # A reply from the previously resident model cannot own the new task.
+        return slot
 
     active_request_count = int(state.get('active_request_count') or 0)
     ready = bool(state.get('ready'))

@@ -331,3 +331,9 @@ Pin both names in `FIXED_GENERATION_STRATEGY_FILES` to the expanded fixed layout
 in ModelSplit. FP32 admission: 1B 10 GiB per role, 3B 20 GiB per role; these
 startup thresholds are not a long-context memory guarantee. Other model mappings
 remain unchanged.
+
+Large expanded deliveries need node loading confirmation windows
+`RUNTIME_INTEGRITY_CONFIRMATION_TIMEOUT_MS=180000` and
+`RUNTIME_CONFIRMATION_FORWARD_TIMEOUT_SECONDS=180`. This does not change inference
+timeouts. Edge reconciliation preserves active loading allocations across slow
+state queries and ignores observations superseded by callbacks or reallocations.
