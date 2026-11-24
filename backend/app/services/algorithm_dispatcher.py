@@ -114,6 +114,15 @@ def normalize_algorithm_decision(model_type: str, payload: dict) -> dict:
             raise ValueError("算法模块返回的 attention head 数与模型规格不一致")
         layer_id = _require_policy_integer(raw_layer.get("layer_id"), "layer_id")
         ffn_assignment = _require_policy_integer(raw_layer.get("ffn_assignment"), "ffn_assignment")
+        if spec.get("strategy_kind") == "fixed_layer_wise":
+            group_size = spec["num_attention_heads"] // spec["num_key_value_heads"]
+            if set(head_assignments) != {0, 1} or any(
+                len(set(head_assignments[start:start + group_size])) != 1
+                for start in range(0, len(head_assignments), group_size)
+            ):
+                raise ValueError("固定切分必须把完整 GQA 组分配到边端和云端")
+            if ffn_assignment != 1:
+                raise ValueError("固定切分必须把 FFN 分配到云端")
         if ffn_assignment == 2:
             ffn_assignment = 1
             adjustments.append({

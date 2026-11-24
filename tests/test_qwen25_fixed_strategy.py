@@ -34,6 +34,16 @@ class TestQwen25FixedStrategy(unittest.IsolatedAsyncioTestCase):
                 overrides = json.dumps({self.name: str(path)})
                 with patch.object(settings, "FIXED_GENERATION_STRATEGY_FILES", overrides):
                     decision = await resolve_runtime_decision("task", self.name, self.name.lower(), {})
+                    invalid = json.loads(path.read_text())
+                    invalid["layer_partitions"][0]["head_assignments"][0] = 1
+                    path.write_text(json.dumps(invalid))
+                    with self.assertRaisesRegex(ValueError, "完整 GQA 组"):
+                        await resolve_runtime_decision("task", self.name, self.name.lower(), {})
+                    invalid["layer_partitions"][0]["head_assignments"][0] = 0
+                    invalid["layer_partitions"][0]["ffn_assignment"] = 2
+                    path.write_text(json.dumps(invalid))
+                    with self.assertRaisesRegex(ValueError, "FFN 分配到云端"):
+                        await resolve_runtime_decision("task", self.name, self.name.lower(), {})
                 self.assertEqual(len(decision["layer_partitions"]), 28)
                 self.assertEqual(decision["layer_partitions"][0]["edge_head_count"], 14)
                 self.assertEqual(decision["layer_partitions"][0]["cloud_head_count"], 14)
