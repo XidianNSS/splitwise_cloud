@@ -218,6 +218,8 @@ async def resolve_runtime_decision(
         logger.info("使用本地固定切分配置，跳过切分算法服务: task_id=%s model=%s", task_id, model_type)
         return decision
     if uses_fixed_runtime_strategy(model_type_key):
+        if MODEL_REGISTRY[model_type_key].get("strategy_kind") == "fixed_layer_wise":
+            raise ValueError(f"模型缺少固定切分配置: {model_type}")
         decision = build_fixed_runtime_decision(model_type, model_type_key)
         logger.info(
             "使用固定 runtime 协议，跳过切分算法服务: task_id=%s model=%s",

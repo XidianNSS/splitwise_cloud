@@ -5,6 +5,14 @@ from app.core.config import settings
 
 
 MODEL_REGISTRY = {
+    "qwen2.5-7b-instruct": {
+        "architecture": "qwen2", "num_hidden_layers": 28,
+        "num_attention_heads": 28, "num_key_value_heads": 4,
+        "hidden_size": 3836, "head_dim": 128, "intermediate_size": 18944,
+        "vocab_size": 152064, "deployment_mode": "encrypted",
+        "strategy_kind": "fixed_layer_wise",
+        "edge_min_free_gpu_mem_mb": 8192, "cloud_min_free_gpu_mem_mb": 20480,
+    },
     "llama-3.2-1b-instruct": {
         "architecture": "llama", "num_hidden_layers": 16,
         "num_attention_heads": 32, "num_key_value_heads": 8,
@@ -77,6 +85,7 @@ MODEL_REGISTRY = {
 
 
 MODEL_CANONICAL_NAMES = {
+    "qwen2.5-7b-instruct": "Qwen2.5-7B-Instruct",
     "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
     "meta-llama-3.1-8b-instruct": "Meta-Llama-3.1-8B-Instruct",
     "deepseek-r1-distill-llama-8b": "DeepSeek-R1-Distill-Llama-8B",
@@ -86,6 +95,7 @@ MODEL_CANONICAL_NAMES = {
 }
 
 MODEL_RUNTIME_NAMES = {
+    "qwen2.5-7b-instruct": "Qwen2.5-7B-Instruct",
     "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
     "meta-llama-3.1-8b-instruct": "Meta-Llama-3.1-8B-Instruct",
     "deepseek-r1-distill-llama-8b": "DeepSeek-R1-Distill-Llama-8B",
