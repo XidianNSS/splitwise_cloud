@@ -92,6 +92,11 @@ class Settings:
     ALGORITHM_MOCK_API_URL: str = os.getenv("ALGORITHM_MOCK_API_URL", "http://127.0.0.1:5000/infer")
     ALGORITHM_API_URL: str = ALGORITHM_MOCK_API_URL if ALGORITHM_USE_MOCK else ALGORITHM_REAL_API_URL
     ALGORITHM_API_TIMEOUT_SECONDS: float = float(os.getenv("ALGORITHM_API_TIMEOUT_SECONDS", 30.0))
+    DISABLED_MODEL_TYPES: frozenset[str] = frozenset(
+        name.strip().lower()
+        for name in os.getenv("DISABLED_MODEL_TYPES", "").split(",")
+        if name.strip()
+    )
     # Optional JSON object: generation-model name -> absolute local partition JSON.
     # An empty mapping preserves dynamic policy requests for generation models.
     FIXED_GENERATION_STRATEGY_FILES: str = os.getenv("FIXED_GENERATION_STRATEGY_FILES", "{}")

@@ -19,6 +19,7 @@ from app.services.algorithm_dispatcher import (
 )
 from app.services.model_registry import (
     canonicalize_model_type,
+    is_model_disabled,
     resolve_model_type_key,
     runtime_model_type,
     uses_fixed_runtime_strategy,
@@ -1200,6 +1201,9 @@ async def dispatch_loading_task(task_id: str) -> None:
             )
             return
         task = lease.task
+        if is_model_disabled(task.model_type):
+            await fail_task_and_promote(db, task, "该模型已从当前部署移除", task.model_type)
+            return
         if not task.strategy_payload:
             await fail_task_and_promote(db, task, "切分策略尚未生成", "策略加载前缺少 strategy_payload")
             return
@@ -1537,7 +1541,7 @@ async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_sessi
 
         raw_model_type = trigger_payload["model_type"]
         model_type_key = resolve_model_type_key(raw_model_type)
-        if model_type_key is None:
+        if model_type_key is None or is_model_disabled(raw_model_type):
             await fail_task_and_promote(db, task, "不支持的模型类型", f"不支持的模型类型: {raw_model_type}")
             return
         model_type = canonicalize_model_type(raw_model_type)

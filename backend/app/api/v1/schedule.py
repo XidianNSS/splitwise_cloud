@@ -34,7 +34,7 @@ from app.services.schedule_orchestrator import (
     handle_runtime_progress,
     resolve_current_runtime_allocation,
 )
-from app.services.model_registry import canonicalize_model_type, list_model_catalog
+from app.services.model_registry import canonicalize_model_type, is_model_disabled, list_model_catalog
 from app.services.schedule_queue import LOADING_RUNNING_STATUS, WAITING_CLOUD_SLOT_STATUS
 from app.services.runtime_control_service import forward_cloud_confirmation_to_edge
 from app.services.runtime_state_transition_service import (
@@ -79,6 +79,9 @@ async def collect_raw_json(
 ):
     if edge_session.cloud_device_id != "cloud":
         raise HTTPException(status_code=400, detail="当前阶段仅支持固定云端设备 cloud")
+
+    if is_model_disabled(request.model_type):
+        raise HTTPException(status_code=422, detail="该模型已从当前部署移除")
 
     return await accept_schedule_task(
         db=db,

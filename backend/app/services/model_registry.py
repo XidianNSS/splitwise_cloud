@@ -105,10 +105,16 @@ MODEL_RUNTIME_NAMES = {
 }
 
 
+def is_model_disabled(model_type: str) -> bool:
+    return (model_type or "").strip().lower() in settings.DISABLED_MODEL_TYPES
+
+
 def list_model_catalog() -> list[dict]:
     """Return the public model capabilities supported by the scheduler."""
     catalog: list[dict] = []
     for key, spec in MODEL_REGISTRY.items():
+        if is_model_disabled(key):
+            continue
         capability = spec.get("capability", "generation")
         catalog.append({
             "model_type": MODEL_CANONICAL_NAMES.get(key, key),
