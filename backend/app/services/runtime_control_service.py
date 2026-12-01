@@ -14,6 +14,7 @@ from app.schemas.schemas import CloudRuntimeConfirmationRequest
 from app.services.runtime_state_transition_service import transition_runtime_slot
 
 logger = logging.getLogger("RuntimeControlService")
+INCOMPLETE_MANUAL_RELEASE = "manual_release_incomplete"
 
 
 async def fetch_runtime_state(slot: RuntimeSlot, *, timeout: float = 5.0) -> dict:
@@ -22,6 +23,27 @@ async def fetch_runtime_state(slot: RuntimeSlot, *, timeout: float = 5.0) -> dic
     base_url = slot.control_url.removesuffix("/load_strategy")
     async with httpx.AsyncClient(trust_env=False) as client:
         response = await client.get(f"{base_url}/runtime_state", timeout=timeout)
+        response.raise_for_status()
+        return response.json()
+
+
+async def request_runtime_unload(
+    slot: RuntimeSlot, *, reason: str, timeout: float = 10.0, expected_task_id: str | None = None,
+) -> dict:
+    if not slot.control_url:
+        raise RuntimeError(f"runtime slot {slot.slot_id} 缺少 control_url")
+    base_url = slot.control_url.removesuffix("/load_strategy")
+    path = "/unload_model"
+    request, headers = {"reason": reason}, {}
+    if expected_task_id is not None:
+        token = os.getenv("RUNTIME_INTEGRITY_TOKEN", "").strip()
+        if not token:
+            raise RuntimeError("RUNTIME_INTEGRITY_TOKEN 未配置")
+        path = "/release_model"
+        request = {"expected_task_id": expected_task_id}
+        headers["Authorization"] = f"Bearer {token}"
+    async with httpx.AsyncClient(trust_env=False) as client:
+        response = await client.post(f"{base_url}{path}", json=request, headers=headers, timeout=timeout)
         response.raise_for_status()
         return response.json()
 
@@ -54,14 +76,7 @@ async def unload_runtime_slot(
         model_state="draining",
         last_used_at=datetime.utcnow(),
     )
-    async with httpx.AsyncClient(trust_env=False) as client:
-        response = await client.post(
-            f"{base_url}/unload_model",
-            json={"reason": reason},
-            timeout=timeout,
-        )
-        response.raise_for_status()
-        payload = response.json()
+    payload = await request_runtime_unload(slot, reason=reason, timeout=timeout)
     idle_deadline = None
     process_idle_deadline = None
     if bool(getattr(slot, "spawned_by_scheduler", 0)):

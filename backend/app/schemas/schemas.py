@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -137,6 +137,11 @@ class ScheduleTaskStrategyResponse(BaseModel):
     task_id: str
     model_type: str
     decision: StrategyDisplayDecisionPayload
+
+
+class ScheduleTaskReleaseResponse(BaseModel):
+    task_id: str
+    status: Literal["released", "already_released"]
 
 
 class RuntimeSlotStatusResponse(BaseModel):

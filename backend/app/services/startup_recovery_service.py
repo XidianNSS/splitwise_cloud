@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.models import EdgeSession, RuntimeBinding, RuntimeSlot, ScheduleTask
 from app.services.managed_cloud_slot_cleanup_service import clear_slot_ownership, stop_and_clear_managed_cloud_slot
+from app.services.runtime_control_service import INCOMPLETE_MANUAL_RELEASE
 from app.services.runtime_state_transition_service import (
     transition_runtime_binding,
     transition_runtime_slot,
@@ -84,6 +85,14 @@ def _is_trustworthy_completed_binding(
         return False
     if binding.status != 'binding':
         return False
+    if all(
+        slot.owner_binding_id == binding.binding_id
+        and slot.owner_session_id == binding.session_id
+        and slot.task_id == binding.task_id
+        and slot.last_error == INCOMPLETE_MANUAL_RELEASE
+        for slot in (edge_slot, cloud_slot)
+    ):
+        return True
     if edge_slot.slot_state != 'bound' or edge_slot.model_state != 'ready':
         return False
     if cloud_slot.slot_state != 'bound' or cloud_slot.model_state != 'ready':
@@ -128,7 +137,10 @@ def _authoritative_binding_id_by_session(db: Session) -> dict[str, str]:
         binding_id = slot.owner_binding_id
         if not session_id or not binding_id:
             continue
-        score = 2 if slot.slot_state == 'bound' and slot.model_state == 'ready' else 1 if slot.slot_state == 'bound' else 0
+        if slot.slot_state == 'unloading' and slot.last_error == INCOMPLETE_MANUAL_RELEASE:
+            score = 3
+        else:
+            score = 2 if slot.slot_state == 'bound' and slot.model_state == 'ready' else 1 if slot.slot_state == 'bound' else 0
         updated_at = slot.updated_at or datetime.min
         candidate = (score, updated_at, binding_id)
         current = session_owner_score.get(session_id)
@@ -203,6 +215,8 @@ def recover_runtime_ownership_on_startup(db: Session) -> None:
     slots_by_id = {slot.slot_id: slot for slot in db.query(RuntimeSlot).all()}
 
     for binding in bindings:
+        if binding.status == 'released':
+            continue
         task = _get_task(db, binding.task_id)
         session = _get_session(db, binding.session_id)
         edge_slot = slots_by_id.get(binding.edge_slot_id) if binding.edge_slot_id else None
@@ -228,6 +242,13 @@ def recover_runtime_ownership_on_startup(db: Session) -> None:
 
         binding_released = binding is None or binding.status == 'released'
         session_finished = session is None or session.status in _FINISHED_SESSION_STATUSES
+        if (
+            not binding_released and not session_finished
+            and slot.slot_state == 'unloading' and slot.last_error == INCOMPLETE_MANUAL_RELEASE
+            and task is not None and task.status == 'completed'
+        ):
+            transition_runtime_slot(db, slot, slot_state='bound', commit=False)
+            continue
         task_missing = slot.task_id is not None and task is None
         task_untrusted_completed = task is not None and task.status == 'completed' and not (
             binding is not None and
@@ -254,6 +275,8 @@ def reconcile_runtime_ownership(db: Session) -> None:
     _release_duplicate_session_bindings(db)
     slots = db.query(RuntimeSlot).all()
     for slot in slots:
+        if slot.slot_state == 'unloading' and slot.last_error == INCOMPLETE_MANUAL_RELEASE:
+            continue
         binding = _get_binding(db, slot.owner_binding_id)
         session = _get_session(db, slot.owner_session_id)
         task = _get_task(db, slot.task_id)

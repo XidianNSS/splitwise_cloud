@@ -25,16 +25,19 @@ from app.schemas.schemas import (
     RuntimeBindingStatusResponse,
     RuntimeSlotStatusResponse,
     ScheduleTaskAcceptedResponse,
+    ScheduleTaskReleaseResponse,
     ScheduleTaskStrategyResponse,
     ScheduleTaskStatusResponse,
 )
 from app.services.schedule_orchestrator import (
     TASK_TERMINAL_STATUSES,
     accept_schedule_task,
+    get_schedule_effect_lock,
     handle_runtime_progress,
     resolve_current_runtime_allocation,
 )
 from app.services.model_registry import canonicalize_model_type, is_model_disabled, list_model_catalog
+from app.services.manual_model_release import release_session_model
 from app.services.schedule_queue import LOADING_RUNNING_STATUS, WAITING_CLOUD_SLOT_STATUS
 from app.services.runtime_control_service import forward_cloud_confirmation_to_edge
 from app.services.runtime_state_transition_service import (
@@ -83,12 +86,16 @@ async def collect_raw_json(
     if is_model_disabled(request.model_type):
         raise HTTPException(status_code=422, detail="该模型已从当前部署移除")
 
-    return await accept_schedule_task(
-        db=db,
-        openwebui_user_id=current_openwebui_user_id,
-        edge_session=edge_session,
-        requested_model_type=request.model_type,
-    )
+    async with get_schedule_effect_lock(edge_session.session_id):
+        db.refresh(edge_session)
+        if edge_session.status != "active":
+            raise HTTPException(status_code=409, detail="协同会话已关闭，请重新初始化")
+        return await accept_schedule_task(
+            db=db,
+            openwebui_user_id=current_openwebui_user_id,
+            edge_session=edge_session,
+            requested_model_type=request.model_type,
+        )
 
 
 @router.get("/runtime/slots", response_model=list[RuntimeSlotStatusResponse], summary="查询当前 runtime slot 状态")
@@ -144,6 +151,19 @@ async def get_schedule_task_status(
     if not task:
         raise HTTPException(status_code=404, detail="未找到该调度任务")
     return serialize_task(task)
+
+
+@router.post("/tasks/{task_id}/release", response_model=ScheduleTaskReleaseResponse, summary="释放当前会话的边云模型")
+async def release_schedule_task_model(
+    task_id: str,
+    current_openwebui_user_id: str = Depends(get_current_openwebui_user_id),
+    edge_session: EdgeSession = Depends(get_current_edge_session),
+    db: Session = Depends(get_db),
+):
+    result = await release_session_model(
+        db, user_id=current_openwebui_user_id, session_id=edge_session.session_id, task_id=task_id,
+    )
+    return ScheduleTaskReleaseResponse(task_id=task_id, status=result)
 
 
 @router.get("/tasks/{task_id}/strategy", response_model=ScheduleTaskStrategyResponse, summary="获取调度任务的切分策略")

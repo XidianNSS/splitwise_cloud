@@ -18,6 +18,7 @@ from app.services.runtime_state_transition_service import (
     transition_runtime_binding,
     transition_runtime_slot,
 )
+from app.services.schedule_orchestrator import get_schedule_effect_lock
 
 
 logger = logging.getLogger("RuntimeSlotReconcileService")
@@ -632,6 +633,20 @@ async def _reconcile_base_or_edge_slot(db: Session, slot: RuntimeSlot) -> Runtim
 
 
 async def reconcile_runtime_slot(db: Session, slot: RuntimeSlot) -> RuntimeSlot:
+    owner = slot.owner_session_id
+    if owner:
+        lock = get_schedule_effect_lock(owner)
+        if lock.locked():
+            return slot
+        async with lock:
+            db.refresh(slot)
+            if slot.owner_session_id != owner:
+                return slot
+            return await _reconcile_slot(db, slot)
+    return await _reconcile_slot(db, slot)
+
+
+async def _reconcile_slot(db: Session, slot: RuntimeSlot) -> RuntimeSlot:
     if slot.role == 'cloud' and bool(getattr(slot, 'spawned_by_scheduler', 0)):
         return await _reconcile_spawned_cloud_slot(db, slot)
     return await _reconcile_base_or_edge_slot(db, slot)
