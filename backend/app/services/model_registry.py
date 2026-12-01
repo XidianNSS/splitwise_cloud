@@ -5,6 +5,14 @@ from app.core.config import settings
 
 
 MODEL_REGISTRY = {
+    "erlangshen-megatronbert-3.9b-chinese": {
+        "architecture": "megatron-bert", "capability": "embeddings",
+        "capabilities": ["embeddings", "text_classification"],
+        "deployment_mode": "encrypted", "strategy_kind": "fixed_bert_encoder",
+        "num_hidden_layers": 48, "num_attention_heads": 40, "hidden_size": 2816,
+        "intermediate_size": 10240, "vocab_size": 21248, "edge_layer_count": 8,
+        "edge_min_free_gpu_mem_mb": 4096, "cloud_min_free_gpu_mem_mb": 12288,
+    },
     "qwen2.5-7b-instruct": {
         "architecture": "qwen2", "num_hidden_layers": 28,
         "num_attention_heads": 28, "num_key_value_heads": 4,
@@ -85,6 +93,7 @@ MODEL_REGISTRY = {
 
 
 MODEL_CANONICAL_NAMES = {
+    "erlangshen-megatronbert-3.9b-chinese": "Erlangshen-MegatronBert-3.9B-Chinese",
     "qwen2.5-7b-instruct": "Qwen2.5-7B-Instruct",
     "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
     "meta-llama-3.1-8b-instruct": "Meta-Llama-3.1-8B-Instruct",
@@ -95,6 +104,7 @@ MODEL_CANONICAL_NAMES = {
 }
 
 MODEL_RUNTIME_NAMES = {
+    "erlangshen-megatronbert-3.9b-chinese": "Erlangshen-MegatronBert-3.9B-Chinese",
     "qwen2.5-7b-instruct": "Qwen2.5-7B-Instruct",
     "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
     "meta-llama-3.1-8b-instruct": "Meta-Llama-3.1-8B-Instruct",
@@ -106,7 +116,10 @@ MODEL_RUNTIME_NAMES = {
 
 
 def is_model_disabled(model_type: str) -> bool:
-    return (model_type or "").strip().lower() in settings.DISABLED_MODEL_TYPES
+    key = (model_type or "").strip().lower()
+    if key == "erlangshen-megatronbert-3.9b-chinese" and not settings.ERLANGSHEN_ENCODER_ENABLED:
+        return True
+    return key in settings.DISABLED_MODEL_TYPES
 
 
 def list_model_catalog() -> list[dict]:
@@ -168,6 +181,8 @@ def build_fixed_runtime_decision(model_type: str, model_type_key: str) -> dict:
     spec = MODEL_REGISTRY[model_type_key]
     if spec.get("strategy_kind") != "fixed_bert_encoder":
         raise ValueError(f"模型不使用固定 runtime 策略: {model_type}")
+    heads = spec["num_attention_heads"]
+    edge_layers = spec.get("edge_layer_count", 0)
     return {
         "model_type": model_type,
         "strategy_kind": "fixed_bert_encoder",
@@ -176,10 +191,10 @@ def build_fixed_runtime_decision(model_type: str, model_type_key: str) -> dict:
         "layer_partitions": [
             {
                 "layer_id": layer_id,
-                "head_assignments": [1] * spec["num_attention_heads"],
-                "ffn_assignment": 1,
-                "edge_head_count": 0,
-                "cloud_head_count": spec["num_attention_heads"],
+                "head_assignments": [int(layer_id >= edge_layers)] * heads,
+                "ffn_assignment": int(layer_id >= edge_layers),
+                "edge_head_count": heads if layer_id < edge_layers else 0,
+                "cloud_head_count": heads if layer_id >= edge_layers else 0,
             }
             for layer_id in range(spec["num_hidden_layers"])
         ],
