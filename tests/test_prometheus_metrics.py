@@ -1,9 +1,12 @@
+import asyncio
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+
+import httpx
 
 TMPDIR = tempfile.mkdtemp(prefix="splitwise-cloud-prom-test-")
 os.environ["SQLITE_DB_PATH"] = os.path.join(TMPDIR, "test_cloud_edge.db")
@@ -89,6 +92,83 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metrics["gpu_mem_total_mb"], 999.0)
         self.assertEqual(metrics["gpu_util_percent"], 33.0)
         self.assertEqual(metrics["chips"], [])
+
+    async def test_forced_refresh_bypasses_cache_and_uses_original_sample_time(self):
+        ip = "10.144.144.6"
+        labels = {"instance": f"{ip}:9400", "gpu": "0"}
+        queries = []
+        create_client = httpx.AsyncClient
+
+        def prom_reply(request):
+            queries.append(request.url.params["query"])
+            return httpx.Response(200, json={"data": {"result": [
+                {"metric": {**labels, "__name__": "DCGM_FI_DEV_FB_USED"}, "values": [[101, "15000"], [103, "1024"]]},
+                {"metric": {**labels, "__name__": "DCGM_FI_DEV_FB_FREE"}, "values": [[101, "17000"], [103, "30976"]]},
+                {"metric": {**labels, "gpu": "1", "__name__": "DCGM_FI_DEV_FB_USED"}, "values": [[101, "0"]]},
+                {"metric": {**labels, "gpu": "1", "__name__": "DCGM_FI_DEV_FB_FREE"}, "values": [[101, "32000"]]},
+                {"metric": {}, "values": [[101, "malformed"]]},
+            ]}})
+
+        def mock_client(**kwargs):
+            return create_client(transport=httpx.MockTransport(prom_reply), **kwargs)
+
+        with (
+            patch.object(prometheus_metrics, "prometheus_metrics_cache", prometheus_metrics.PrometheusMetricsCache()),
+            patch.object(prometheus_metrics, "fetch_metrics_from_prometheus", return_value={"chips": []}),
+            patch.object(prometheus_metrics.httpx, "AsyncClient", side_effect=mock_client),
+        ):
+            prometheus_metrics.prometheus_metrics_cache.set("nvidia:" + ip, {"cached": True})
+            self.assertEqual(await prometheus_metrics.get_prometheus_metrics(ip), {"cached": True})
+            result = await prometheus_metrics.get_prometheus_metrics(ip, force_refresh=True, gpu_sample_after=101)
+            self.assertEqual(result["gpu_memory_sample_at"], 103.0)
+            self.assertEqual(result["gpu_mem_used_mb"], 1024.0)
+            self.assertEqual(result["gpu_mem_total_mb"], 32000.0)
+            self.assertEqual(len(queries), 1)
+            self.assertIn("DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_FREE", queries[0])
+
+    async def test_partial_or_unmatched_card_samples_cannot_confirm_capacity(self):
+        ip = "10.144.144.6"
+        labels = {"instance": f"{ip}:9400", "gpu": "0"}
+        used = {"metric": {**labels, "__name__": "DCGM_FI_DEV_FB_USED"}, "values": [[100, "14000"]]}
+        free = {"metric": {**labels, "__name__": "DCGM_FI_DEV_FB_FREE"}, "values": [[101, "18000"]]}
+        different_chip = {**free, "metric": {**free["metric"], "UUID": "another-card"}, "values": [[100, "31000"]]}
+        create_client = httpx.AsyncClient
+
+        def mock_client(**kwargs):
+            def reply(_):
+                return httpx.Response(200, json={"data": {"result": [used, free, different_chip]}})
+            return create_client(transport=httpx.MockTransport(reply), **kwargs)
+
+        with patch.object(prometheus_metrics.httpx, "AsyncClient", side_effect=mock_client):
+            self.assertEqual(await prometheus_metrics.fetch_admission_memory_samples(ip), [])
+
+    async def test_release_drops_affected_snapshots_and_blocks_late_cache_write(self):
+        ip = "10.144.144.6"
+        other_ip = "10.144.144.5"
+        cache = prometheus_metrics.PrometheusMetricsCache()
+        entered = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def fetch(_):
+            entered.set()
+            await finish.wait()
+            return {"old": True}
+
+        with (
+            patch.object(prometheus_metrics, "_memory_releases", {}),
+            patch.object(prometheus_metrics, "prometheus_metrics_cache", cache),
+            patch.object(prometheus_metrics, "fetch_metrics_from_prometheus", side_effect=fetch),
+        ):
+            cache.set("nvidia:" + other_ip, {"other": True})
+            pending = asyncio.create_task(prometheus_metrics.get_prometheus_metrics(ip))
+            await entered.wait()
+            cache.set("nvidia:" + ip, {"also_old": True})
+            prometheus_metrics.record_runtime_memory_release([ip])
+            self.assertIsNotNone(prometheus_metrics.get_recent_runtime_memory_release(ip))
+            finish.set()
+            self.assertEqual(await pending, {"old": True})
+            self.assertIsNone(cache.get("nvidia:" + ip))
+            self.assertEqual(cache.get("nvidia:" + other_ip), {"other": True})
 
 
 if __name__ == "__main__":

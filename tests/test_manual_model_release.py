@@ -1,5 +1,6 @@
 import sys
 import unittest
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -13,12 +14,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.api.deps import get_current_openwebui_user_id, get_db
 from app.api.v1.schedule import router
-from app.models.models import Base, EdgeSession, RuntimeBinding, RuntimeSlot, ScheduleTask
+from app.models.models import Base, Device, EdgeSession, RuntimeBinding, RuntimeSlot, ScheduleTask
 from app.services.startup_recovery_service import recover_runtime_ownership_on_startup
 
 
 class ManualModelReleaseTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        patches = ExitStack()
+        self.addCleanup(patches.close)
         engine = create_engine("sqlite://")
         Base.metadata.create_all(engine)
         self.addCleanup(engine.dispose)
@@ -27,6 +30,8 @@ class ManualModelReleaseTests(unittest.IsolatedAsyncioTestCase):
 
         expires = datetime.utcnow() + timedelta(hours=1)
         self.db.add_all([
+            Device(id="edge", name="Edge", value="10.0.0.5:9001", device_type="edge"),
+            Device(id="cloud", name="Cloud", value="10.0.0.6:9020", device_type="cloud"),
             EdgeSession(
                 session_id="session", openwebui_user_id="alice", edge_device_id="edge",
                 cloud_device_id="cloud", edge_ip="127.0.0.1", status="active",
@@ -57,21 +62,29 @@ class ManualModelReleaseTests(unittest.IsolatedAsyncioTestCase):
             for role in ("edge", "cloud")
         }
         module = "app.services.manual_model_release"
-        self.request = self.enterContext(patch(
+        self.request = patches.enter_context(patch(
             f"{module}.request_runtime_unload", side_effect=self._unload,
         ))
-        self.enterContext(patch(
+        patches.enter_context(patch(
             f"{module}.fetch_runtime_state", side_effect=lambda slot: self.states[slot.role],
         ))
-        self.promote = self.enterContext(patch(f"{module}.promote_waiting_loading_task", new_callable=AsyncMock))
+        self.promote = patches.enter_context(patch(f"{module}.promote_waiting_loading_task", new_callable=AsyncMock))
+        self.record_release = patches.enter_context(patch(f"{module}.record_runtime_memory_release"))
         app = FastAPI()
         app.include_router(router)
-        app.dependency_overrides[get_db] = lambda: self.db
-        app.dependency_overrides[get_current_openwebui_user_id] = lambda: self.user_id
-        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+        async def test_db():
+            return self.db
+
+        async def test_user():
+            return self.user_id
+
+        app.dependency_overrides[get_db] = test_db
+        app.dependency_overrides[get_current_openwebui_user_id] = test_user
+        self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test",
             headers={"Session-Id": "session"},
-        ))
+        )
+        self.addAsyncCleanup(self.client.aclose)
 
     async def _unload(self, slot, *, reason, expected_task_id):
         self.assertEqual(expected_task_id, "task")
@@ -88,11 +101,13 @@ class ManualModelReleaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((slot.slot_state, slot.model_state, slot.task_id), ("free", "empty", None))
         self.assertEqual(self.db.get(RuntimeBinding, "binding").status, "released")
         self.assertEqual(self.db.query(EdgeSession).one().status, "active")
+        self.assertEqual(set(self.record_release.call_args.args[0]), {"10.0.0.5", "10.0.0.6"})
         recover_runtime_ownership_on_startup(self.db)
         self.assertEqual(self.db.get(ScheduleTask, "task").status, "completed")
         reply = await self.client.post("/tasks/task/release")
         self.assertEqual(reply.json()["status"], "already_released")
         self.assertEqual(self.request.await_count, 2)
+        self.record_release.assert_called_once()
 
     async def test_load_or_inference_prevents_unloading_either_side(self):
         self.states["cloud"]["pending_request_count"] = 1
@@ -117,6 +132,7 @@ class ManualModelReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.request.side_effect = fail_cloud
         reply = await self.client.post("/tasks/task/release")
         self.assertEqual(reply.status_code, 503)
+        self.record_release.assert_not_called()
         self.assertEqual(self.db.get(RuntimeSlot, "edge").model_state, "empty")
         self.assertEqual(self.db.get(RuntimeSlot, "cloud").task_id, "task")
         self.assertEqual(self.db.get(RuntimeBinding, "binding").status, "binding")

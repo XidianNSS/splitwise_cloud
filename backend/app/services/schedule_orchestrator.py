@@ -5,6 +5,7 @@ import uuid
 import weakref
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from time import monotonic
 
 import httpx
 from sqlalchemy.orm import Session
@@ -25,14 +26,17 @@ from app.services.model_registry import (
     uses_fixed_runtime_strategy,
 )
 from app.services.network_probe import get_network_metrics
-from app.services.prometheus_metrics import get_prometheus_metrics
+from app.services.prometheus_metrics import get_prometheus_metrics, get_recent_runtime_memory_release
 from app.services.runtime_dispatcher import (
     build_runtime_control_url,
     dispatch_strategy_to_runtime,
     extract_ip,
 )
 from app.services.decode_server_process_manager import current_runtime_env_metadata, start_decode_server_process_for_slot_locked, start_decode_server_process_locked, wait_for_slot_health
-from app.services.runtime_startup_admission import check_runtime_startup_resources
+from app.services.runtime_startup_admission import (
+    calculate_free_gpu_mem_mb,
+    get_runtime_startup_resource_failures,
+)
 from app.services.schedule_presenter import clamp_progress
 from app.services.runtime_control_service import fetch_runtime_state, unload_runtime_slot
 from app.services.runtime_binding_service import create_runtime_binding
@@ -64,6 +68,7 @@ TASK_TERMINAL_STATUSES = {"completed", "failed"}
 STRATEGY_ADMISSION_LOCK = asyncio.Lock()
 CLOUD_SLOT_ALLOCATION_LOCK = asyncio.Lock()
 LOADING_PROMOTION_LOCK = asyncio.Lock()
+GPU_RELEASE_POLL_SECONDS = 3.0
 _SCHEDULE_EFFECT_LOCKS_BY_LOOP: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 logger = logging.getLogger("ScheduleOrchestrator")
@@ -1526,6 +1531,87 @@ async def complete_task_and_promote(db: Session, task: ScheduleTask) -> None:
         await promote_waiting_loading_task()
 
 
+async def _check_startup_after_memory_release(
+    db: Session,
+    task: ScheduleTask,
+    *,
+    model_type_key: str,
+    device_ips: dict[str, str],
+    metrics: dict[str, dict],
+) -> list[str] | None:
+    """Refresh released devices in place. Return None if the task lost its lease."""
+    if not settings.MODEL_STARTUP_RESOURCE_CHECK_ENABLED:
+        return []
+
+    task_id = task.task_id
+    releases = {
+        role: release for role, ip in device_ips.items()
+        if (release := get_recent_runtime_memory_release(ip)) is not None
+    }
+    retry_roles: set[str] = set()
+    while True:
+        failures = get_runtime_startup_resource_failures(
+            model_type_key=model_type_key, edge_metrics=metrics["edge"], cloud_metrics=metrics["cloud"],
+        )
+        details = [failure.detail for failure in failures]
+        if any(failure.resource != "gpu_memory" or failure.role not in releases for failure in failures):
+            return details
+
+        waiting = bool(retry_roles)
+        insufficient_memory = {failure.role for failure in failures}
+        retry_roles.update(insufficient_memory)
+        sample_roles = device_ips if waiting else retry_roles
+        unconfirmed = {
+            role for role in sample_roles
+            if not (
+                metrics[role].get("gpu_memory_sample_at", 0.0) > (
+                    releases[role].released_at if role in releases else 0.0
+                )
+                and calculate_free_gpu_mem_mb(metrics[role]) is not None
+            )
+        }
+        if not unconfirmed and not failures:
+            return details
+
+        remaining = min(releases[role].deadline for role in retry_roles) - monotonic()
+        if remaining <= 0:
+            return [
+                failure.detail for failure in failures if failure.role not in unconfirmed
+            ] + [
+                f"{device_ips[role]} 未取得释放后的显存监控样本"
+                for role in device_ips if role in unconfirmed
+            ]
+
+        if not waiting:
+            update_task(db, task, message="模型已释放，正在等待显存监控刷新并重新检查")
+            logger.info("等待释放后的显存采样: task_id=%s failures=%s", task_id, details)
+        db.rollback()
+        try:
+            async def refresh():
+                if waiting:
+                    await asyncio.sleep(GPU_RELEASE_POLL_SECONDS)
+                return await asyncio.gather(*(
+                    get_prometheus_metrics(
+                        ip, force_refresh=True,
+                        gpu_sample_after=releases[role].released_at if role in releases else 0.0,
+                    )
+                    for role, ip in device_ips.items()
+                ))
+
+            refreshed = await asyncio.wait_for(refresh(), timeout=remaining)
+        except asyncio.TimeoutError:
+            # Re-enter the check to report the last confirmed capacity or a
+            # missing post-release sample.
+            pass
+        else:
+            metrics.update(zip(device_ips, refreshed))
+
+        lease, _ = resolve_current_schedule_task(db, task_id=task_id)
+        if lease is None:
+            return None
+        task = lease.task
+
+
 async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_session_id: str, trigger_payload: dict) -> None:
     db = SessionLocal()
     try:
@@ -1633,6 +1719,37 @@ async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_sessi
             )
             return
         task = lease.task
+        update_task(
+            db,
+            task,
+            phase_progress=25,
+            message="环境指标采集完成，正在进行模型启动资源预检查",
+            edge_strategy_progress=30,
+            cloud_strategy_progress=30,
+        )
+
+        startup_metrics = {"edge": edge_metrics, "cloud": cloud_metrics}
+        resource_failures = await _check_startup_after_memory_release(
+            db,
+            task,
+            model_type_key=model_type_key,
+            device_ips={"edge": edge_ip, "cloud": cloud_ip},
+            metrics=startup_metrics,
+        )
+        if resource_failures is None:
+            return
+        lease, _ = resolve_current_schedule_task(db, task_id=task_id)
+        if lease is None:
+            return
+        task = lease.task
+        if resource_failures:
+            await fail_task_and_promote(
+                db, task, "边云设备资源预检查未通过", " | ".join(resource_failures),
+            )
+            return
+        edge_metrics, cloud_metrics = startup_metrics["edge"].copy(), startup_metrics["cloud"].copy()
+        edge_metrics.pop("gpu_memory_sample_at", None)
+        cloud_metrics.pop("gpu_memory_sample_at", None)
         edge_storage_limit_gb = derive_edge_storage_limit_gb_from_metrics(edge_metrics)
 
         logger.info(
@@ -1658,29 +1775,6 @@ async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_sessi
             model_type,
             json.dumps(raw_input_json, ensure_ascii=False, indent=2),
         )
-
-        update_task(
-            db,
-            task,
-            phase_progress=25,
-            message="环境指标采集完成，正在进行模型启动资源预检查",
-            edge_strategy_progress=30,
-            cloud_strategy_progress=30,
-        )
-
-        resource_failures = check_runtime_startup_resources(
-            model_type_key=model_type_key,
-            edge_metrics=edge_metrics,
-            cloud_metrics=cloud_metrics,
-        )
-        if resource_failures:
-            await fail_task_and_promote(
-                db,
-                task,
-                "边云设备资源不足，暂不发起策略计算",
-                " | ".join(resource_failures),
-            )
-            return
 
         update_task(
             db,

@@ -8,12 +8,14 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.models import EdgeSession, RuntimeBinding, RuntimeSlot, ScheduleTask
+from app.models.models import Device, EdgeSession, RuntimeBinding, RuntimeSlot, ScheduleTask
+from app.services.prometheus_metrics import record_runtime_memory_release
 from app.services.runtime_control_service import (
     INCOMPLETE_MANUAL_RELEASE,
     fetch_runtime_state,
     request_runtime_unload,
 )
+from app.services.runtime_dispatcher import extract_ip
 from app.services.runtime_state_transition_service import (
     RuntimeAllocationIdentity,
     RuntimeSlotSnapshot,
@@ -90,6 +92,11 @@ async def _release_locked(db: Session, *, user_id: str, session_id: str, task_id
     ):
         raise HTTPException(status_code=409, detail="边云模型状态正在变化，请稍后重试")
 
+    device_values = db.query(Device.value).filter(
+        Device.id.in_((session.edge_device_id, session.cloud_device_id))
+    ).all()
+    device_ips = [ip for (value,) in device_values if (ip := extract_ip(value))]
+
     try:
         states = await asyncio.gather(*(fetch_runtime_state(slot) for slot in owned))
     except (httpx.HTTPError, RuntimeError, ValueError) as exc:
@@ -146,4 +153,5 @@ async def _release_locked(db: Session, *, user_id: str, session_id: str, task_id
             logger.warning("Incomplete manual release for task %s: %s", task_id, exc)
             raise HTTPException(status_code=503, detail="未能确认两端均已释放，请重试") from exc
         raise
+    record_runtime_memory_release(device_ips)
     return "released"

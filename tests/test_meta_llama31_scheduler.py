@@ -82,4 +82,4 @@ class MetaLlama31SchedulerTest(unittest.TestCase):
                     )
                     self.assertEqual(not failures, accepted)
             self.assertEqual(MODEL_REGISTRY[self.key]["edge_min_free_gpu_mem_mb"], 16384)
-            self.assertEqual(MODEL_REGISTRY["llama-3.2-3b-instruct"]["cloud_min_free_gpu_mem_mb"], 12288)
+            self.assertEqual(MODEL_REGISTRY["llama-3.2-3b-instruct"]["cloud_min_free_gpu_mem_mb"], 20480)
