@@ -26,7 +26,7 @@ Content-Type: application/json
 当前 `.env.prod` 使用：
 
 ```text
-http://10.144.144.6:8050/infer
+http://192.0.2.10:8050/infer
 ```
 
 开发测试开关只用于方便联调，协议与正式服务完全相同。
@@ -120,7 +120,7 @@ http://10.144.144.6:8050/infer
 - `edge_rtt_ms`：backend 到 edge 的 RTT。
 - `cloud_rtt_ms`：backend 到 cloud 的 RTT。
 - `edge_to_cloud_rtt_ms`：当前代码取 edge RTT 作为估计值。
-- `estimated_bandwidth_mbps`：实测有效带宽；未启用或探测失败时使用配置回退值。
+- `estimated_bandwidth_mbps` 为 iperf3 正反两个方向实测带宽的较小值。启用测速时，任一方向失败会将该值记为 `null`，调度暂缓动态策略请求。关闭测速时使用 `NETWORK_DEFAULT_BANDWIDTH_MBPS`。
 - `packet_loss`：探测到的最大丢包率；失败时使用配置回退值。
 
 ## 3. 成功响应

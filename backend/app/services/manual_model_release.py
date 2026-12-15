@@ -1,7 +1,7 @@
 """Release both runtimes belonging to a completed schedule task."""
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from fastapi import HTTPException
@@ -55,7 +55,48 @@ async def release_session_model(db: Session, *, user_id: str, session_id: str, t
     return result
 
 
-async def _release_locked(db: Session, *, user_id: str, session_id: str, task_id: str) -> str:
+async def reclaim_idle_models(db: Session) -> int:
+    """Use runtime activity rather than web session heartbeats."""
+    if settings.MODEL_IDLE_SECONDS <= 0:
+        return 0
+    rows = db.query(RuntimeSlot.owner_session_id, RuntimeSlot.task_id).filter(
+        RuntimeSlot.role == "edge", RuntimeSlot.slot_state == "bound",
+        RuntimeSlot.task_id.isnot(None), RuntimeSlot.owner_session_id.isnot(None),
+    ).all()
+    released = 0
+    for session_id, task_id in rows:
+        db.rollback()
+        async with get_schedule_effect_lock(session_id):
+            task = db.get(ScheduleTask, task_id)
+            if task is None or task.status != "completed":
+                continue
+            waiting = db.query(ScheduleTask.task_id).filter(
+                ScheduleTask.queue_status == "waiting_cloud_slot", ScheduleTask.status == "accepted",
+                ScheduleTask.edge_session_id != session_id,
+            ).first()
+            seconds = settings.MODEL_IDLE_SECONDS
+            if waiting and settings.MODEL_IDLE_WAITING_SECONDS > 0:
+                seconds = min(seconds, settings.MODEL_IDLE_WAITING_SECONDS)
+            cutoff = datetime.utcnow() - timedelta(seconds=seconds)
+            if not task.updated_at or task.updated_at > cutoff:
+                continue
+            try:
+                result = await _release_locked(
+                    db, user_id=task.openwebui_user_id, session_id=session_id, task_id=task_id,
+                    idle_before=cutoff.replace(tzinfo=timezone.utc).timestamp(),
+                )
+                if result == "released":
+                    logger.info("Released idle model task=%s idle_limit=%s", task_id, seconds)
+                    released += 1
+            except HTTPException as exc:
+                db.rollback()
+                if exc.status_code not in (403, 409):
+                    logger.warning("Idle model release deferred for %s: %s", task_id, exc.detail)
+    return released
+
+
+async def _release_locked(db: Session, *, user_id: str, session_id: str, task_id: str,
+                          idle_before: float | None = None) -> str:
     db.rollback()
     session = db.query(EdgeSession).filter(EdgeSession.session_id == session_id).first()
     if (
@@ -103,6 +144,8 @@ async def _release_locked(db: Session, *, user_id: str, session_id: str, task_id
         logger.warning("Runtime state probe failed for manual release %s: %s", task_id, exc)
         raise HTTPException(status_code=503, detail="暂时无法确认两端状态，请稍后重试") from exc
     _check_runtime_states(states, task_id)
+    if idle_before is not None and any((state.get("last_used_at") or 0) > idle_before for state in states):
+        return "recently_used"
     db.refresh(session)
     if session.status != "active" or session.lease_expires_at <= datetime.utcnow():
         raise HTTPException(status_code=409, detail="协同会话已过期，请重新初始化")
@@ -119,7 +162,10 @@ async def _release_locked(db: Session, *, user_id: str, session_id: str, task_id
         # Stop new edge prefill before releasing Cloud. Cloud still guards its
         # own active streams and the gap between finalize-prefill and decode.
         for slot in owned:
-            reply = await request_runtime_unload(slot, reason="manual model release", expected_task_id=task_id)
+            reply = await request_runtime_unload(
+                slot, reason="manual model release", expected_task_id=task_id,
+                **({"idle_before": idle_before} if idle_before is not None else {}),
+            )
             if reply.get("unloaded") is not True or reply.get("task_id") != task_id:
                 raise RuntimeError("runtime did not confirm the requested task release")
             unloaded.add(slot.slot_id)

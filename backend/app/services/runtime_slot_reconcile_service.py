@@ -377,6 +377,8 @@ async def _reconcile_spawned_cloud_slot(db: Session, slot: RuntimeSlot) -> Runti
             last_used_at=datetime.utcnow(),
         )
 
+    if state.get('pending_request_count') or state.get('draining'):
+        return slot
     active_request_count = int(state.get('active_request_count') or 0)
     ready = bool(state.get('ready'))
     draining = bool(state.get('draining'))
@@ -430,7 +432,7 @@ async def _reconcile_spawned_cloud_slot(db: Session, slot: RuntimeSlot) -> Runti
         if protected_slot is not None:
             return protected_slot
         try:
-            await unload_runtime_slot(db, slot, reason=f'reconcile orphan retained slot {slot.slot_id}')
+            await unload_runtime_slot(db, slot, **({"observed_task_id": runtime_task_id} if settings.TASK_SCOPED_UNLOAD else {}), reason=f'reconcile orphan retained slot {slot.slot_id}')
             return db.query(RuntimeSlot).filter(RuntimeSlot.slot_id == slot.slot_id).first()
         except Exception:
             return transition_runtime_slot(
@@ -456,7 +458,7 @@ async def _reconcile_spawned_cloud_slot(db: Session, slot: RuntimeSlot) -> Runti
             if protected_slot is not None:
                 return protected_slot
             try:
-                await unload_runtime_slot(db, slot, reason=f'reconcile release for slot {slot.slot_id}')
+                await unload_runtime_slot(db, slot, **({"observed_task_id": runtime_task_id} if settings.TASK_SCOPED_UNLOAD else {}), reason=f'reconcile release for slot {slot.slot_id}')
                 return db.query(RuntimeSlot).filter(RuntimeSlot.slot_id == slot.slot_id).first()
             except Exception:
                 return transition_runtime_slot(
@@ -544,6 +546,8 @@ async def _reconcile_base_or_edge_slot(db: Session, slot: RuntimeSlot) -> Runtim
         # A reply from the previously resident model cannot own the new task.
         return slot
 
+    if state.get('pending_request_count') or state.get('draining'):
+        return slot
     active_request_count = int(state.get('active_request_count') or 0)
     ready = bool(state.get('ready'))
     draining = bool(state.get('draining'))
@@ -571,7 +575,7 @@ async def _reconcile_base_or_edge_slot(db: Session, slot: RuntimeSlot) -> Runtim
                 if protected_slot is not None:
                     return protected_slot
             try:
-                await unload_runtime_slot(db, slot, reason=f'reconcile release for slot {slot.slot_id}')
+                await unload_runtime_slot(db, slot, **({"observed_task_id": runtime_task_id} if settings.TASK_SCOPED_UNLOAD else {}), reason=f'reconcile release for slot {slot.slot_id}')
                 refreshed = db.query(RuntimeSlot).filter(RuntimeSlot.slot_id == slot.slot_id).first()
                 return transition_runtime_slot(
                     db,

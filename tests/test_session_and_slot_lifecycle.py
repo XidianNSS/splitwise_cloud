@@ -2231,6 +2231,12 @@ class SessionAndSlotLifecycleTest(unittest.TestCase):
             db.close()
 
     def test_same_session_reload_reuses_existing_cloud_slot(self) -> None:
+        self._exercise_reload(False)
+
+    def test_scoped_switch_owns_lock_until_both_acknowledge(self) -> None:
+        self._exercise_reload(True)
+
+    def _exercise_reload(self, scoped):
         self._create_session()
         db = SessionLocal()
         try:
@@ -2353,7 +2359,21 @@ class SessionAndSlotLifecycleTest(unittest.TestCase):
             patch("app.services.schedule_orchestrator.dispatch_strategy_to_runtime", new=AsyncMock(return_value={"status": "accepted"})),
             patch("app.services.schedule_orchestrator.start_decode_server_process_locked", new=AsyncMock()) as start_mock,
         ):
-            asyncio.run(dispatch_loading_task("task-reload"))
+            from app.services.schedule_orchestrator import get_schedule_effect_lock
+            order = []
+
+            async def acknowledge(slot, *, expected_task_id, reason):
+                self.assertTrue(get_schedule_effect_lock("session-1").locked())
+                self.assertEqual(expected_task_id, "task-old")
+                order.append(slot.role)
+                return {"unloaded": True, "task_id": expected_task_id}
+
+            with patch("app.services.schedule_orchestrator.settings.TASK_SCOPED_UNLOAD", scoped), patch(
+                "app.services.runtime_control_service.request_runtime_unload", new=acknowledge,
+            ):
+                asyncio.run(dispatch_loading_task("task-reload"))
+            if scoped:
+                self.assertEqual(order, ["edge", "cloud"])
 
         start_mock.assert_not_called()
         db = SessionLocal()

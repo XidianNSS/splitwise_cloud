@@ -173,6 +173,12 @@ async def _run_slot_process_reaper_cycle() -> dict[str, Any]:
         for failure in reconcile_failures
     )
 
+    from app.services.manual_model_release import reclaim_idle_models
+    if settings.MODEL_IDLE_SECONDS > 0:
+        _, error = await _run_async_db_maintenance_step("reclaim_idle_models", reclaim_idle_models)
+        if error:
+            errors.append({"step": "reclaim_idle_models", "error": error})
+
     waiting_task_promoted = False
     try:
         waiting_task_promoted = await promote_waiting_loading_task()

@@ -10,7 +10,7 @@ MODEL_REGISTRY = {
         "capabilities": ["embeddings", "text_classification"],
         "deployment_mode": "encrypted", "strategy_kind": "fixed_bert_encoder",
         "num_hidden_layers": 48, "num_attention_heads": 40, "hidden_size": 2816,
-        "intermediate_size": 10240, "vocab_size": 21248, "edge_layer_count": 8,
+        "intermediate_size": 10240, "vocab_size": 21248, "edge_attention_heads": 20,
         "edge_min_free_gpu_mem_mb": 4096, "cloud_min_free_gpu_mem_mb": 12288,
     },
     "qwen2.5-7b-instruct": {
@@ -19,7 +19,8 @@ MODEL_REGISTRY = {
         "hidden_size": 3836, "head_dim": 128, "intermediate_size": 18944,
         "vocab_size": 152064, "deployment_mode": "encrypted",
         "strategy_kind": "fixed_layer_wise",
-        "edge_min_free_gpu_mem_mb": 8192, "cloud_min_free_gpu_mem_mb": 20480,
+        # Expanded FP16 weights with FP32 projections, activations and KV on CUDA.
+        "edge_min_free_gpu_mem_mb": 8192, "cloud_min_free_gpu_mem_mb": 24576,
     },
     "llama-3.2-1b-instruct": {
         "architecture": "llama", "num_hidden_layers": 16,
@@ -182,7 +183,7 @@ def build_fixed_runtime_decision(model_type: str, model_type_key: str) -> dict:
     if spec.get("strategy_kind") != "fixed_bert_encoder":
         raise ValueError(f"模型不使用固定 runtime 策略: {model_type}")
     heads = spec["num_attention_heads"]
-    edge_layers = spec.get("edge_layer_count", 0)
+    edge_heads = spec.get("edge_attention_heads", 0)
     return {
         "model_type": model_type,
         "strategy_kind": "fixed_bert_encoder",
@@ -191,10 +192,10 @@ def build_fixed_runtime_decision(model_type: str, model_type_key: str) -> dict:
         "layer_partitions": [
             {
                 "layer_id": layer_id,
-                "head_assignments": [int(layer_id >= edge_layers)] * heads,
-                "ffn_assignment": int(layer_id >= edge_layers),
-                "edge_head_count": heads if layer_id < edge_layers else 0,
-                "cloud_head_count": heads if layer_id >= edge_layers else 0,
+                "head_assignments": [0] * edge_heads + [1] * (heads - edge_heads),
+                "ffn_assignment": 1,
+                "edge_head_count": edge_heads,
+                "cloud_head_count": heads - edge_heads,
             }
             for layer_id in range(spec["num_hidden_layers"])
         ],

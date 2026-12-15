@@ -191,7 +191,7 @@ def _runtime_state_is_loading(state: dict) -> bool:
 
 
 def _runtime_state_is_busy(state: dict) -> bool:
-    return bool(state.get("draining")) or int(state.get("active_request_count") or 0) > 0
+    return bool(state.get('pending_request_count')) or bool(state.get("draining")) or int(state.get("active_request_count") or 0) > 0
 
 
 def _models_equal(left: str | None, right: str | None) -> bool:
@@ -438,7 +438,7 @@ async def _reload_session_owned_slots_for_task(
 
     cloud_active_requests = int(cloud_state.get("active_request_count") or 0)
     edge_active_requests = int(edge_state.get("active_request_count") or 0)
-    if cloud_active_requests > 0 or edge_active_requests > 0:
+    if cloud_active_requests > 0 or edge_active_requests > 0 or any(s.get('pending_request_count') for s in (edge_state, cloud_state)):
         raise RuntimeError("当前会话仍有推理请求进行中，暂不能切换模型")
 
     runtime_still_loading = (
@@ -448,30 +448,57 @@ async def _reload_session_owned_slots_for_task(
     if _session_slots_busy_for_new_load(edge_slot, cloud_slot) or runtime_still_loading:
         raise RuntimeSlotBusyForReload("原模型仍在加载或确认中，等待其结束后重新下发新模型加载请求")
 
-    try:
-        if _runtime_state_has_loaded_model(cloud_state):
-            await unload_runtime_slot(
-                db,
-                cloud_slot,
-                reason=f"session {task.edge_session_id} reload cloud slot {cloud_slot.slot_id}",
+    if settings.TASK_SCOPED_UNLOAD and any(
+        state.get("task_id") != old_binding.task_id for state in (edge_state, cloud_state)
+        if _runtime_state_has_loaded_model(state)
+    ):
+        raise RuntimeError("Runtime ownership changed during reload")
+    # Close admission on Edge first. Keep both reservations until both replies.
+    if settings.TASK_SCOPED_UNLOAD:
+        from app.services.runtime_control_service import request_runtime_unload
+        try:
+            for slot in (edge_slot, cloud_slot):
+                reply = await request_runtime_unload(
+                    slot, reason="model switch", expected_task_id=old_binding.task_id,
+                )
+                if reply.get("task_id") != old_binding.task_id or reply.get("unloaded") is not True:
+                    raise RuntimeError("Missing runtime acknowledgement")
+        except Exception as exc:
+            for slot in (edge_slot, cloud_slot):
+                _mark_slot_needs_reconcile_with_owner(db, slot, **old_owner)
+            raise RuntimeError("Model switch needs reconciliation") from exc
+        for slot in (edge_slot, cloud_slot):
+            transition_runtime_slot(
+                db, slot, slot_state="free", model_state="empty", task_id=None, model_type=None,
+                owner_session_id=None, owner_binding_id=None, active_request_count=0, commit=False,
             )
-    except Exception as exc:
-        _mark_slot_needs_reconcile_with_owner(db, cloud_slot, **old_owner)
-        raise RuntimeError("当前会话原有 cloud slot 卸载失败，无法重新加载模型") from exc
+        transition_runtime_binding(db, old_binding, status="released", commit=False)
+        db.commit()
+    else:
+        try:
+            if _runtime_state_has_loaded_model(cloud_state):
+                await unload_runtime_slot(
+                    db,
+                    cloud_slot,
+                    reason=f"session {task.edge_session_id} reload cloud slot {cloud_slot.slot_id}",
+                )
+        except Exception as exc:
+            _mark_slot_needs_reconcile_with_owner(db, cloud_slot, **old_owner)
+            raise RuntimeError("当前会话原有 cloud slot 卸载失败，无法重新加载模型") from exc
 
-    try:
-        if _runtime_state_has_loaded_model(edge_state):
-            await unload_runtime_slot(
-                db,
-                edge_slot,
-                reason=f"session {task.edge_session_id} reload edge slot {edge_slot.slot_id}",
-            )
-    except Exception as exc:
-        _mark_slot_needs_reconcile_with_owner(db, edge_slot, **old_owner)
-        _mark_slot_needs_reconcile_with_owner(db, cloud_slot, **old_owner)
-        raise RuntimeError("当前会话原有 edge slot 卸载失败，无法重新加载模型") from exc
+        try:
+            if _runtime_state_has_loaded_model(edge_state):
+                await unload_runtime_slot(
+                    db,
+                    edge_slot,
+                    reason=f"session {task.edge_session_id} reload edge slot {edge_slot.slot_id}",
+                )
+        except Exception as exc:
+            _mark_slot_needs_reconcile_with_owner(db, edge_slot, **old_owner)
+            _mark_slot_needs_reconcile_with_owner(db, cloud_slot, **old_owner)
+            raise RuntimeError("当前会话原有 edge slot 卸载失败，无法重新加载模型") from exc
 
-    transition_runtime_binding(db, old_binding, status="released")
+        transition_runtime_binding(db, old_binding, status="released")
     _release_non_authoritative_session_bindings(db, task.edge_session_id, keep_binding_id=new_binding.binding_id)
 
     refreshed_edge_slot = db.query(RuntimeSlot).filter(RuntimeSlot.slot_id == edge_slot.slot_id).first()
@@ -659,6 +686,7 @@ async def _reserve_edge_slot_for_task(
                     reserved,
                     reason=f"task {task.task_id} reclaim retained edge slot {reserved.slot_id}",
                     preserve_reservation=True,
+                    **({'observed_task_id': state.get('task_id')} if settings.TASK_SCOPED_UNLOAD else {}),
                 )
         except Exception as exc:
             _mark_slot_needs_reconcile_with_owner(
@@ -815,6 +843,7 @@ async def allocate_cloud_slot_for_task(db: Session, task: ScheduleTask, cloud_ip
                     reserved,
                     reason=f"task {task.task_id} reclaim retained cloud slot {reserved.slot_id}",
                     preserve_reservation=True,
+                    **({'observed_task_id': state.get('task_id')} if settings.TASK_SCOPED_UNLOAD else {}),
                 )
         except Exception as exc:
             _mark_cloud_slot_startup_failed(db, reserved, task, f"retained slot 回收失败: {exc}")
@@ -1256,13 +1285,24 @@ async def dispatch_loading_task(task_id: str) -> None:
         spawned_cloud_slot = False
         if reloading_existing_slot:
             try:
-                edge_slot, cloud_slot = await _reload_session_owned_slots_for_task(
-                    db,
-                    task,
-                    new_binding=binding,
-                    edge_slot=session_edge_slot,
-                    cloud_slot=session_cloud_slot,
-                )
+                # Serialize the two RPCs and ownership transfer with manual
+                # release, session close and background slot reconciliation.
+                async with get_schedule_effect_lock(task.edge_session_id):
+                    db.expire_all()
+                    current, _ = resolve_current_schedule_task(db, task_id=task_id)
+                    if current is None:
+                        return
+                    if any(s.owner_binding_id != session_binding.binding_id or
+                           s.owner_session_id != current.task.edge_session_id
+                           for s in (session_edge_slot, session_cloud_slot)):
+                        raise RuntimeSlotBusyForReload("Runtime allocation changed, retrying")
+                    edge_slot, cloud_slot = await _reload_session_owned_slots_for_task(
+                        db,
+                        current.task,
+                        new_binding=current.binding,
+                        edge_slot=session_edge_slot,
+                        cloud_slot=session_cloud_slot,
+                    )
                 lease, lease_reason = resolve_current_schedule_task(db, task_id=task_id)
                 if lease is None:
                     await cleanup_task_after_lease_loss(task_id, lease_reason)
@@ -1391,6 +1431,37 @@ async def dispatch_loading_task(task_id: str) -> None:
             cloud_slot.slot_id,
         )
 
+        if settings.ADMISSION_GPU_ID and settings.MODEL_STARTUP_RESOURCE_CHECK_ENABLED:
+            try:
+                fresh = await asyncio.gather(_admission_metrics(edge_ip), _admission_metrics(cloud_ip))
+                failures = get_runtime_startup_resource_failures(
+                    model_type_key=resolve_model_type_key(task.model_type),
+                    edge_metrics=fresh[0], cloud_metrics=fresh[1],
+                )
+                if failures:
+                    raise RuntimeError(" | ".join(f.detail for f in failures))
+            except Exception as exc:
+                # Neither runtime has received /load_strategy. Free only this allocation.
+                allocation = RuntimeAllocationIdentity(task.edge_session_id, task.runtime_binding_id, task_id)
+                try:
+                    for reserved in (edge_slot, cloud_slot):
+                        transition_runtime_slot(
+                            db, reserved, expected_allocation=allocation, commit=False,
+                            slot_state="free", model_state="empty", owner_session_id=None,
+                            owner_binding_id=None, task_id=None, model_type=None,
+                            confirmation_status="none", active_request_count=0,
+                            process_idle_deadline=(datetime.utcnow() + timedelta(
+                                seconds=settings.CLOUD_SLOT_PROCESS_IDLE_TIMEOUT_SECONDS
+                            ) if reserved.spawned_by_scheduler else None),
+                        )
+                    if binding is not None:
+                        transition_runtime_binding(db, binding, status="released", commit=False)
+                    fail_task(db, task, "GPU admission failed before dispatch", str(exc))
+                    await promote_waiting_loading_task()
+                except RuntimeTransitionConflict:
+                    db.rollback()
+                    await fail_task_and_promote(db, task, "GPU admission failed before dispatch", str(exc))
+                return
         dispatch_lease_lost_reason: str | None = None
         async with get_schedule_effect_lock(task.edge_session_id):
             dispatch_lease, dispatch_lease_reason = resolve_current_schedule_task(
@@ -1612,6 +1683,19 @@ async def _check_startup_after_memory_release(
         task = lease.task
 
 
+async def _admission_metrics(ip: str) -> dict:
+    if not settings.ADMISSION_GPU_ID or not settings.MODEL_STARTUP_RESOURCE_CHECK_ENABLED:
+        return await get_prometheus_metrics(ip)
+    import time
+    for attempt in range(4):
+        sample = await get_prometheus_metrics(ip, force_refresh=True, gpu_sample_after=time.time() - 35)
+        if sample.get("gpu_memory_sample_at") and calculate_free_gpu_mem_mb(sample) is not None:
+            return sample
+        if attempt < 3:
+            await asyncio.sleep(5)
+    return dict(sample, gpu_mem_total_mb=0, gpu_memory_sample_at=0)
+
+
 async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_session_id: str, trigger_payload: dict) -> None:
     db = SessionLocal()
     try:
@@ -1706,8 +1790,8 @@ async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_sessi
             return
 
         edge_metrics, cloud_metrics, network_metrics = await asyncio.gather(
-            get_prometheus_metrics(edge_ip),
-            get_prometheus_metrics(cloud_ip),
+            _admission_metrics(edge_ip),
+            _admission_metrics(cloud_ip),
             get_network_metrics(edge_ip, cloud_ip),
         )
         lease, lease_reason = resolve_current_schedule_task(db, task_id=task_id)

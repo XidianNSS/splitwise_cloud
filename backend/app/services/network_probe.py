@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+from math import isfinite
 import re
 import shutil
 import time
@@ -111,7 +112,7 @@ def _extract_iperf_bits_per_second(payload: dict) -> float | None:
         if not isinstance(summary, dict):
             continue
         bits_per_second = summary.get("bits_per_second")
-        if isinstance(bits_per_second, (int, float)) and bits_per_second > 0:
+        if isinstance(bits_per_second, (int, float)) and isfinite(bits_per_second) and bits_per_second > 0:
             return float(bits_per_second)
     return None
 
@@ -150,11 +151,11 @@ async def _run_iperf_bandwidth(target_ip: str, *, reverse: bool) -> float:
                 payload = {}
 
         bits_per_second = _extract_iperf_bits_per_second(payload)
-        if bits_per_second is not None:
+        if process.returncode == 0 and bits_per_second is not None:
             return round(bits_per_second / 1_000_000.0, 2)
 
         logger.warning(
-            "iperf3 带宽探测失败，已回退到默认值: target_ip=%s, reverse=%s, returncode=%s, stderr=%s",
+            "iperf3 带宽探测失败: target_ip=%s, reverse=%s, returncode=%s, stderr=%s",
             target_ip,
             reverse,
             process.returncode if process else None,
@@ -162,13 +163,13 @@ async def _run_iperf_bandwidth(target_ip: str, *, reverse: bool) -> float:
         )
         return 0.0
     except asyncio.TimeoutError:
-        logger.warning("iperf3 带宽探测超时，已回退到默认值: target_ip=%s, reverse=%s", target_ip, reverse)
+        logger.warning("iperf3 带宽探测超时: target_ip=%s, reverse=%s", target_ip, reverse)
         if process and process.returncode is None:
             process.kill()
             await process.communicate()
         return 0.0
     except Exception as exc:
-        logger.warning("iperf3 带宽探测异常，已回退到默认值: target_ip=%s, reverse=%s, error=%s", target_ip, reverse, exc)
+        logger.warning("iperf3 带宽探测异常: target_ip=%s, reverse=%s, error=%s", target_ip, reverse, exc)
         return 0.0
 
 
@@ -180,7 +181,7 @@ async def measure_bandwidth(target_ip: str) -> dict:
             "effective_mbps": 0.0,
         }
     if not shutil.which("iperf3"):
-        logger.info("未检测到 iperf3，可用带宽将回退到默认值")
+        logger.warning("未检测到 iperf3，实测带宽不可用")
         return {
             "cloud_to_edge_mbps": 0.0,
             "edge_to_cloud_mbps": 0.0,
@@ -190,8 +191,7 @@ async def measure_bandwidth(target_ip: str) -> dict:
     cloud_to_edge_mbps = await _run_iperf_bandwidth(target_ip, reverse=False)
     edge_to_cloud_mbps = await _run_iperf_bandwidth(target_ip, reverse=True)
 
-    positive_values = [value for value in (cloud_to_edge_mbps, edge_to_cloud_mbps) if value > 0]
-    effective_mbps = round(min(positive_values), 2) if positive_values else 0.0
+    effective_mbps = round(min(cloud_to_edge_mbps, edge_to_cloud_mbps), 2)
 
     return {
         "cloud_to_edge_mbps": cloud_to_edge_mbps,
@@ -222,7 +222,10 @@ async def compute_network_metrics(edge_ip: str, cloud_ip: str) -> dict:
     resolved_edge_rtt = default_metrics["edge_rtt_ms"] if edge_rtt is None else edge_rtt
     resolved_cloud_rtt = default_metrics["cloud_rtt_ms"] if cloud_rtt is None else cloud_rtt
     measured_bandwidth = float(bandwidth_result.get("effective_mbps", 0.0) or 0.0)
-    resolved_bandwidth = measured_bandwidth if measured_bandwidth > 0 else default_metrics["estimated_bandwidth_mbps"]
+    if settings.NETWORK_ENABLE_IPERF3:
+        resolved_bandwidth = round(measured_bandwidth, 2) if measured_bandwidth > 0 else None
+    else:
+        resolved_bandwidth = round(default_metrics["estimated_bandwidth_mbps"], 2)
 
     loss_candidates = [loss for loss in (edge_loss, cloud_loss) if loss is not None]
     resolved_packet_loss = round(max(loss_candidates), 2) if loss_candidates else default_metrics["packet_loss"]
@@ -231,7 +234,7 @@ async def compute_network_metrics(edge_ip: str, cloud_ip: str) -> dict:
         "edge_rtt_ms": round(resolved_edge_rtt, 2),
         "cloud_rtt_ms": round(resolved_cloud_rtt, 2),
         "edge_to_cloud_rtt_ms": round(resolved_edge_rtt, 2),
-        "estimated_bandwidth_mbps": round(resolved_bandwidth, 2),
+        "estimated_bandwidth_mbps": resolved_bandwidth,
         "packet_loss": resolved_packet_loss,
     }
     logger.info(
@@ -251,5 +254,6 @@ async def get_network_metrics(edge_ip: str, cloud_ip: str) -> dict:
         return cached
 
     metrics = await compute_network_metrics(edge_ip, cloud_ip)
-    network_probe_cache.set(edge_ip, cloud_ip, metrics)
+    if metrics["estimated_bandwidth_mbps"] is not None:
+        network_probe_cache.set(edge_ip, cloud_ip, metrics)
     return metrics

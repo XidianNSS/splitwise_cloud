@@ -163,7 +163,7 @@ async def cleanup_runtime_slots_for_session(db: Session, session_id: str) -> lis
                 last_used_at=datetime.utcnow(),
             )
 
-            if active_request_count != 0 or draining:
+            if active_request_count != 0 or draining or state.get("pending_request_count"):
                 continue
 
             deadline = release_grace_deadline()
@@ -304,7 +304,7 @@ async def cleanup_runtime_slots_for_task(
             active_request_count=active_request_count,
             last_used_at=datetime.utcnow(),
         )
-        if active_request_count != 0 or draining:
+        if active_request_count != 0 or draining or state.get("pending_request_count"):
             continue
 
         deadline = release_grace_deadline()

@@ -297,11 +297,15 @@ async def get_prometheus_metrics(
     if force_refresh:
         metrics, chips = await asyncio.gather(fetch_metrics_from_prometheus(ip), fetch_admission_memory_samples(ip))
         chips = [chip for chip in chips if chip["gpu_memory_sample_at"] > gpu_sample_after]
+        if settings.ADMISSION_GPU_ID:
+            chips = [chip for chip in chips if str(chip["chip_id"]) == settings.ADMISSION_GPU_ID]
         utilization = {chip["chip_id"]: chip["util"] for chip in metrics["chips"] if "util" in chip}
         for chip in chips:
             if chip["chip_id"] in utilization:
                 chip["util"] = utilization[chip["chip_id"]]
         metrics.update(chips=chips, gpu_memory_sample_at=0.0)
+        if settings.ADMISSION_GPU_ID and len(chips) != 1:
+            metrics.update(gpu_mem_total_mb=0.0, gpu_mem_used_mb=0.0, chips=[])
         _apply_best_available_chip_view(metrics)
         for chip in chips:
             chip.pop("gpu_memory_sample_at")

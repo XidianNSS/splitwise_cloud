@@ -43,6 +43,11 @@ def _check_single_device(
         )
 
     free_gpu_mem_mb = calculate_free_gpu_mem_mb(metrics)
+    if min_free_gpu_mem_mb > 0 and (
+        free_gpu_mem_mb is None or "gpu_mem_used_mb" not in metrics
+        or metrics["gpu_mem_used_mb"] is None or float(metrics["gpu_mem_used_mb"]) < 0
+    ):
+        return StartupResourceFailure(role, "gpu_memory", f"{device_label} GPU memory sample unavailable")
     if free_gpu_mem_mb is not None and free_gpu_mem_mb < min_free_gpu_mem_mb:
         return StartupResourceFailure(
             role,

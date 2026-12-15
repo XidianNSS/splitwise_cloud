@@ -10,10 +10,10 @@
 1. backend 计算切分策略并分配 edge/cloud runtime slot。
 2. backend 同时向两端的 `POST /load_strategy` 下发任务。
 3. runtime 异步加载模型，通过带角色的 callback 上报进度。
-4. backend 通过 `/runtime_state` 对账，并在释放资源时调用 `/unload_model`。
+4. backend 通过 `/runtime_state` 对账，并通过 `/unload_model` 自动回收，或以 `/release_model` 手动释放指定任务。
 5. 启用 Aloepri 时，cloud runtime 经 backend 把完整性确认转发给 edge runtime。
 
-当前 runtime 同时支持 Llama/Qwen 生成链路和 `BERT-Base-Uncased` 编码链路。
+当前 runtime 同时支持 Llama/Qwen 生成链路和 Erlangshen 编码链路，历史 `BERT-Base-Uncased` 适配仍在代码中。
 BERT 的调度控制面、slot 和 callback 契约相同，但数据面使用 BERT RPC，且加载前
 必须完成 artifact fingerprint 与 partition digest 的跨节点确认。
 
@@ -29,7 +29,8 @@ runtime 必须提供以下 HTTP 接口：
 | `GET` | `/health` | 进程健康检查 |
 | `GET` | `/integrity` | 查询 artifact、partition 和确认状态 |
 | `GET` | `/runtime_state` | 返回真实生命周期状态 |
-| `POST` | `/unload_model` | 卸载当前模型并清除任务身份 |
+| `POST` | `/unload_model` | 自动回收并清除当前任务身份 |
+| `POST` | `/release_model` | 校验 `expected_task_id` 和控制令牌后释放指定任务 |
 
 edge prefill 的正式控制端口是 `9001`，backend 根据 `/session/init` 识别出的边端 IP 访问它。
 
@@ -37,7 +38,7 @@ edge prefill 的正式控制端口是 `9001`，backend 根据 `/session/init` �
 
 - HTTP 端口从 `9020` 开始：`9020 + slot_index`
 - gRPC 端口从 `51200` 开始：`51200 + slot_index`
-- slot 上限为 `2`
+- 当前双机 slot 上限为 `1`
 
 调用方不得自行拼接 cloud decode 地址，必须使用 backend 下发的 `runtime_route`。
 
@@ -65,9 +66,9 @@ Content-Type: application/json
   },
   "runtime_route": {
     "cloud_slot_id": "cloud-slot-0",
-    "cloud_control_url": "http://10.144.144.4:9020/load_strategy",
-    "cloud_decode_grpc_target": "10.144.144.4:51200",
-    "scheduler_integrity_callback_url": "http://10.144.144.4:8010/api/v1/schedule/runtime/confirmation/cloud"
+    "cloud_control_url": "http://192.0.2.10:9020/load_strategy",
+    "cloud_decode_grpc_target": "192.0.2.10:51200",
+    "scheduler_integrity_callback_url": "http://192.0.2.10:8010/api/v1/schedule/runtime/confirmation/cloud"
   }
 }
 ```
@@ -169,7 +170,7 @@ gRPC 地址、模型和 task 均与一个健康 ready cloud runtime 一致；缺
   "confirmation_passed": true,
   "runtime_route": {
     "cloud_slot_id": "cloud-slot-0",
-    "cloud_decode_grpc_target": "10.144.144.4:51200"
+    "cloud_decode_grpc_target": "192.0.2.10:51200"
   }
 }
 ```
@@ -194,6 +195,10 @@ gRPC 地址、模型和 task 均与一个健康 ready cloud runtime 一致；缺
 ```
 
 卸载必须释放模型/执行器资源，并原子清除当前任务、模型、路由和完整性状态。加载尚未结束时返回 `409`。
+
+### `POST /release_model`
+
+调度下发 `{"expected_task_id":"<task_id>"}` 并携带 `RUNTIME_INTEGRITY_TOKEN`。两端在当前任务匹配且活跃、待续接请求均为零时释放，响应包含 `unloaded=true` 和原 `task_id`。正在加载、任务不符或有请求时返回 `409`。调度收到两个成功确认后归还槽位，单端未确认时保留重试身份。
 
 ## 6. Aloepri/BERT 完整性确认
 

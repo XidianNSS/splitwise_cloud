@@ -79,6 +79,24 @@ class BertSchedulerTestCase(unittest.TestCase):
             [],
         )
 
+    def test_erlangshen_resolves_fixed_heads_without_policy_service(self) -> None:
+        model = "Erlangshen-MegatronBert-3.9B-Chinese"
+        with patch("app.services.algorithm_dispatcher.request_algorithm_decision", new_callable=AsyncMock) as algorithm:
+            decision = asyncio.run(resolve_runtime_decision("task-erlangshen", model, model.lower(), {}))
+        algorithm.assert_not_awaited()
+        self.assertEqual(decision["strategy_kind"], "fixed_bert_encoder")
+        self.assertEqual(decision["capability"], "embeddings")
+        self.assertEqual(decision["layer_partitions"], [
+            {
+                "layer_id": layer,
+                "head_assignments": [0] * 20 + [1] * 20,
+                "ffn_assignment": 1,
+                "edge_head_count": 20,
+                "cloud_head_count": 20,
+            }
+            for layer in range(48)
+        ])
+
     def test_generation_models_default_to_algorithm_strategy(self) -> None:
         for model_type_key in (
             "llama-3.2-3b",

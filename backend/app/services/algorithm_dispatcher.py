@@ -236,4 +236,6 @@ async def resolve_runtime_decision(
             model_type,
         )
         return decision
+    if settings.NETWORK_ENABLE_IPERF3 and raw_input_json["env"]["network"]["estimated_bandwidth_mbps"] is None:
+        raise ValueError("双向带宽实测不可用，无法请求动态切分策略")
     return await request_algorithm_decision(task_id, model_type, raw_input_json)

@@ -2,11 +2,10 @@
 
 本文面向调用 `splitwise_cloud` 的边端前端。接口以当前 backend 路由和 Pydantic 模型为准。
 
-正式 backend 基地址由 `SERVER_PUBLIC_BASE_URL`/`BACKEND_BASE_URL` 配置；当前
-`.env.prod` 为：
+正式 backend 基地址由 `SERVER_PUBLIC_BASE_URL`/`BACKEND_BASE_URL` 配置。以下地址仅为示例，A100 部署请使用 18010 端口。
 
 ```text
-http://10.144.144.4:8010
+http://192.0.2.10:8010
 ```
 
 ## 1. 最小流程
@@ -18,9 +17,7 @@ http://10.144.144.4:8010
 5. 会话持续使用时定期 heartbeat；退出时调用 close。
 
 模型选择前可调用 `GET /api/v1/schedule/models`。生成模型在任务完成后调用
-边端 `/v1/chat/completions`；`BERT-Base-Uncased` 调用边端 `/v1/embeddings`，
-输入文本后返回 768 维向量；AG News 英文四分类调用边端 Coordinator
-`/text_classification`。两个 BERT 接口都不会返回对话文本。
+边端 `/v1/chat/completions`。Erlangshen 使用边端 `/v1/embeddings` 获取 2816 维向量，或使用 Coordinator 的 `/text_classification` 处理中文或英文新闻。
 
 `/schedule/models` 是 scheduler catalog，边端 `/v1/models` 是该节点的 runtime/OpenAI 注册表。正式前端只应展示两者交集。
 
@@ -42,7 +39,7 @@ Content-Type: application/json
 
 ```json
 {
-  "edge_device_ip": "10.144.144.5"
+  "edge_device_ip": "192.0.2.20"
 }
 ```
 
@@ -63,13 +60,13 @@ Content-Type: application/json
     "id": "edge_A",
     "name": "nss-m",
     "type": "edge",
-    "ip": "10.144.144.5"
+    "ip": "192.0.2.20"
   },
   "cloud_device": {
     "id": "cloud",
     "name": "cloud",
     "type": "cloud",
-    "ip": "10.144.144.4"
+    "ip": "192.0.2.10"
   },
   "message": "OpenWebUI token 校验通过，边端设备识别完成，会话初始化成功"
 }
@@ -101,16 +98,7 @@ Content-Type: application/json
 }
 ```
 
-当前 scheduler catalog 接受以下名称，匹配时不区分大小写：
-
-- `Llama-3.2-3b`
-- `Llama-3.2-3B-Instruct`
-- `BERT-Base-Uncased`
-- `DeepSeek-R1-Distill-Llama-8B`（开发接入；普通生成，同机隔离验证通过）
-
-其中两种 Llama 3B 和 DeepSeek Llama 8B 提供生成接口，BERT 提供 embeddings 和英文分类接口。ModelSplit 已有代码级
-adapter/config 接入但 scheduler 尚未登记的 DeepSeek/Meta-Llama 模型不能直接从
-正式前端选择；这也不代表相关模型已经完成真实权重端到端验收。
+当前正式双机目录包括 `Llama-3.2-1B-Instruct`、`Llama-3.2-3B-Instruct`、`Qwen2.5-7B-Instruct` 和 `Erlangshen-MegatronBert-3.9B-Chinese`。名称按目录返回值发送；编码器由文本工作台选择。
 
 成功返回 HTTP `202`：
 
@@ -168,26 +156,26 @@ side_progress = strategy * 40% + integrity * 30% + runtime_load * 30%
 
 前端终止轮询的唯一条件应是 `status` 为 `completed` 或 `failed`。
 
-当 BERT 任务为 `completed` 后，调用所选边端的 ModelSplit OpenAI API：
+当 Erlangshen 任务为 `completed` 后，调用所选边端的 ModelSplit OpenAI API：
 
 ```http
 POST http://<edge-ip>:9003/v1/embeddings
 Content-Type: application/json
 
-{"model":"BERT-Base-Uncased","input":"text to encode"}
+{"model":"Erlangshen-MegatronBert-3.9B-Chinese","input":"待向量化的文本"}
 ```
 
-`input` 可以是一个字符串或最多 16 个字符串；数组响应按输入顺序返回。`data[*].embedding` 固定为 768 个 float，`usage` 是整批输入 token 数。该数据面请求不经过 cloud backend；
+`input` 可以是一个字符串或最多 16 个字符串；数组响应按输入顺序返回。`data[*].embedding` 为 2816 个 float，`usage` 是整批输入 token 数。该数据面请求不经过 cloud backend；
 backend 只负责提前完成模型、slot 和边云路由准备。
 
-AG News 英文四分类直接调用所选边端 Coordinator；请求必须在同一个 BERT 调度任务
+中文或英文的新闻四分类直接调用所选边端 Coordinator；请求在同一个 Erlangshen 调度任务
 完成后发出：
 
 ```http
 POST http://<edge-ip>:9000/text_classification
 Content-Type: application/json
 
-{"model_name":"BERT-Base-Uncased","text":"Apple announced a new processor."}
+{"model_name":"Erlangshen-MegatronBert-3.9B-Chinese","text":"研究团队发布了新一代处理器。"}
 ```
 
 响应包含 `World`、`Sports`、`Business`、`Sci/Tech` 四类概率、最终标签，以及
@@ -259,7 +247,11 @@ Authorization: Bearer <openwebui_access_token>
 
 `layer_partitions` 展示应用后的实际分配。前端可据调整记录提示原始策略发生变化；性能评估时应保留这些记录，不能将投影后的执行视为原始 split FFN 方案。
 
-## 7. 会话续期和关闭
+## 7. 手动释放、会话续期和关闭
+
+### 手动释放
+
+向 `POST /api/v1/schedule/tasks/{task_id}/release` 发送 OpenWebUI Bearer token 和当前 `Session-Id`。成功状态为 `released` 或 `already_released`，同时返回目标 `task_id`。释放保留会话和聊天记录。推理或切换进行中时返回 `409`，暂时无法确认双端释放时返回 `503`，可用同一任务重试。前端收到成功确认后清除原就绪状态。
 
 ### 续期
 
@@ -288,7 +280,7 @@ Content-Type: application/json
 ## 8. 最小 JavaScript 示例
 
 ```javascript
-const baseUrl = "http://10.144.144.4:8010";
+const baseUrl = "http://192.0.2.10:8010";
 
 async function request(path, token, options = {}) {
   const response = await fetch(`${baseUrl}${path}`, {
@@ -306,7 +298,7 @@ async function request(path, token, options = {}) {
 
 const session = await request("/api/v1/session/init", token, {
   method: "POST",
-  body: JSON.stringify({ edge_device_ip: "10.144.144.5" }),
+  body: JSON.stringify({ edge_device_ip: "192.0.2.20" }),
 });
 
 const task = await request("/api/v1/schedule/trigger", token, {

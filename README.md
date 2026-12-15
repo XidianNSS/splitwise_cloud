@@ -7,7 +7,7 @@
 - 使用 OpenWebUI access token 初始化边端 session。
 - 串行调度策略计算，维护 loading/cloud slot 等待队列。
 - 采集 Prometheus 设备指标和网络指标。
-- 生成模型同步调用算法服务 `/infer` 获取 layer-wise 策略；BERT 使用固定编码协议并跳过算法服务。
+- 配置固定文件的生成模型读取本地分区，保留动态 `/infer` 路由供其他部署使用。编码模型使用内置固定协议。
 - 向 edge prefill 和 cloud decode 下发 `/load_strategy`。
 - 聚合 strategy/integrity/runtime-load 三段进度。
 - 管理 edge/cloud slot、binding、session lease 和资源回收。
@@ -25,8 +25,7 @@ OpenWebUI/边端前端
   -> POST /api/v1/session/init
   -> POST /api/v1/schedule/trigger
   -> 采集 edge/cloud/network 指标
-  -> 生成模型: algorithm POST /infer
-     BERT: backend 生成固定 12 层编码协议
+  -> 选择固定分区或动态策略，正式双机目录全部使用固定策略
   -> 分配 edge/cloud runtime slot
   -> ModelSplit POST /load_strategy
   -> runtime progress/integrity callback
@@ -93,6 +92,7 @@ GET  /api/v1/schedule/models
 GET  /api/v1/schedule/tasks/{task_id}
 GET  /api/v1/schedule/tasks/{task_id}/stream
 GET  /api/v1/schedule/tasks/{task_id}/strategy
+POST /api/v1/schedule/tasks/{task_id}/release
 GET  /api/v1/schedule/runtime/slots
 GET  /api/v1/schedule/runtime/bindings
 GET  /api/v1/schedule/queue/loading
@@ -166,89 +166,32 @@ BACKEND_ENV_FILE=backend/.env.local bash scripts/run_server.sh
 | `PROMETHEUS_URL`, `ASCEND_IPS` | 指标源和设备类型 |
 | `MODELSPLIT_DEV_ROOT`, `MODELSPLIT_PYTHON_BIN` | cloud decode 代码和 Python |
 | `CLOUD_SLOT_*` | slot 数量、HTTP/gRPC 端口、设备和回收时间 |
-| `RUNTIME_INTEGRITY_TOKEN` | backend/runtime 共享的进度与完整性回调 token |
+| `RUNTIME_INTEGRITY_TOKEN` | backend/runtime 共享的进度、完整性和任务级释放令牌 |
+| `ERLANGSHEN_ENCODER_ENABLED` | 在已安装对应工件和登记的部署启用 Erlangshen，默认关闭 |
+| `DISABLED_MODEL_TYPES` | 从本部署目录排除模型并拒绝发起调度，逗号分隔 |
 
-`GET /api/v1/schedule/models` 返回每个模型的兼容字段 `capability`、能力数组
-`capabilities`、`deployment_mode` 和 `strategy_kind`。`BERT-Base-Uncased` 当前提供
-`embeddings` 与 `text_classification`，正式部署为 `encrypted + fixed_bert_encoder`；
-它仍经过资源预检查、slot 分配、加载、完整性确认和回收，但不会调用 Llama/Qwen
-切分算法。
+`GET /api/v1/schedule/models` 返回 `capability`、`capabilities`、`deployment_mode` 和 `strategy_kind`。以下为 A100/nss-d 双机正式目录。
 
-生成模型也可临时使用固定配置：`FIXED_GENERATION_STRATEGY_FILES` 默认 `{}`，保持
-原有动态策略。部署时可将两个 8B 名称映射到各自的 ModelSplit 分区 JSON 绝对路径，
-模型仍可选择并完整走调度、加载和推理，目录/API 会标记 `fixed_layer_wise`。
-缺失或非法配置会使任务失败，不自动回退请求算法服务；BERT 保留内置固定协议，
-其他未配置的生成模型仍请求动态策略。示例与恢复方式见
-[生成模型固定切分配置](docs/FIXED_GENERATION_STRATEGIES.md)。
-
-当前 scheduler catalog 与 ModelSplit runtime 的关系如下：
-
-| scheduler 模型 | runtime 名称 | 当前正式端到端状态 |
+| 模型 | 用途 | 策略 |
 |---|---|---|
-| `Llama-3.2-3b` | `Llama-3.2-3B` | 可用，chat completion |
-| `Llama-3.2-3B-Instruct` | 同名 | 可用，chat completion |
-| `BERT-Base-Uncased` | 同名 | 可用，embeddings / AG News 英文分类 |
-| `DeepSeek-R1-Distill-Llama-8B` | 同名 | 开发接入；同机及 nss-d CUDA/Ascend 跨机隔离短序列验证通过，尚未部署 |
-| `Meta-Llama-3.1-8B-Instruct` | 同名 | 开发接入；本机动态调度、CUDA/Ascend 固定跨机短序列通过，跨机动态调度未验收，尚未部署 |
+| `Llama-3.2-1B-Instruct` | 生成 | 本地固定 JSON |
+| `Llama-3.2-3B-Instruct` | 生成 | 本地固定 JSON |
+| `Qwen2.5-7B-Instruct` | 生成 | 本地固定 JSON |
+| `Erlangshen-MegatronBert-3.9B-Chinese` | 2816 维嵌入、中英文新闻四分类 | 内置 `fixed_bert_encoder`，48 层每层端云各 20 个注意力头 |
 
-ModelSplit 已有 DeepSeek 1.5B/14B 的代码级
-adapter/config 接入，但它们还没有加入当前 scheduler catalog，不能从正式前端调度。
-其中 DeepSeek 14B 当前只完成配置形状与工厂路由测试，尚未完成
-真实权重加载和端到端推理验收，不能视为正式可用模型。
+正式调度用 `FIXED_GENERATION_STRATEGY_FILES` 指定三个生成模型的本地分区文件。文件缺失或非法时任务失败。四款正式模型都跳过 `8050`。旧适配和独立验证说明仍在文档目录中。
 
-DeepSeek-R1-Distill-Llama-8B 使用 32 层/32 heads 规格，普通生成启动门槛为边端
-16 GiB、云端 24 GiB 可用显存；门槛不代表长上下文显存保证。策略中的 split FFN
-值 2 在统一策略处理入口一律投影为整层 Cloud，不按模型区分，并记录
-`runtime_adjustments`；已有 0/1 和 attention head 分配保留。BERT 固定策略不调用
-动态算法，其既有分配保持不变。详见
-[隔离验证说明](docs/DEEPSEEK8B_VALIDATION.md)。`CLOUD_SLOT_LOG_DIR` 可为独立验证
-隔离托管进程日志，默认仍为 `/tmp/modelsplit_phase2_logs`。
-
-Meta Llama 3.1 8B 的规格、准入、本机调度及固定跨机实验见
-[验证记录](docs/META_LLAMA31_8B_VALIDATION.md)。独立验证工具可用 `--output-root`
-将结果写入本开发克隆 `.private` 内的模型专用目录；不会改正式服务配置。
+通过 `POST /api/v1/schedule/tasks/{task_id}/release` 可以释放当前会话已完成任务的两个模型槽位。调用携带 OpenWebUI token 和 `Session-Id`，活动请求期间返回 `409`，双端确认后释放 binding，既有登录会话保留。详见 [边端前端对接说明](docs/对接/EDGE_FRONTEND_INTEGRATION.md)。
 
 `OPENWEBUI_SKIP_SIGNATURE_VERIFY=true` 只适合受控联调环境。能够取得 OpenWebUI JWT secret 时应设为 `false`。
 
 ## 当前正式部署
 
-```text
-backend:             10.144.144.4:8010
-algorithm API:       10.144.144.6:8050
-Prometheus:          10.144.144.4:9091
-Grafana:             10.144.144.4:3001
-cloud-slot-0 HTTP:   10.144.144.4:9020
-cloud-slot-0 gRPC:   10.144.144.4:51200
-cloud-slot-1 HTTP:   10.144.144.4:9021
-cloud-slot-1 gRPC:   10.144.144.4:51201
-```
+A100 为 CUDA Cloud，运行调度（18010）和托管 Decode（19020 / 15200）。nss-d 为 CUDA Edge，运行 Prefill（19001 / 15151）、Coordinator（19000）、OpenAI API（19003）和 WebUI（19010）。云端槽位上限为 1。
 
-当前 slot 上限是 2，并分配到 `CLOUD_SLOT_NPU_DEVICES=0,1`。backend 启动时 bootstrap 第一个 cloud slot；额外 slot 按需启动。停止 backend 时会清理其托管的 cloud decode 进程。
+Qwen 的混淆权重工件仍为 FP16。CUDA 在初始扰动后使用 FP32 激活、投影计算、注意力和 KV 缓存。线性层按需临时转换权重。该模式增加显存与计算开销，云侧准入要求至少 24576 MiB 空闲显存。
 
-## 启动
-
-正式配置：
-
-```bash
-BACKEND_ENV_FILE=backend/.env.prod bash scripts/run_server.sh
-```
-
-开发便捷脚本 `scripts/run_server_dev.sh` 固定读取 `backend/.env.dev`。仓库不再保存机器专用 `.env.dev`，使用前自行从 `.env.example` 复制并填写：
-
-```bash
-cp backend/.env.example backend/.env.dev
-bash scripts/run_server_dev.sh
-```
-
-启动检查：
-
-```bash
-curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8010/
-curl -sS http://127.0.0.1:9020/health
-curl -sS http://127.0.0.1:9020/runtime_state
-```
-
-backend 当前没有 `/health` 路由；根 dashboard 返回 `200` 可用于 HTTP 存活检查。
+使用部署版本配套的 `ops.py check` 核对资源和配置。调度启动后检查 `http://127.0.0.1:18010/`。Decode 的 `/health` 和 `/runtime_state` 分别显示进程和模型状态。
 
 ## 监控与调度指标
 
@@ -337,3 +280,7 @@ Large expanded deliveries need node loading confirmation windows
 `RUNTIME_CONFIRMATION_FORWARD_TIMEOUT_SECONDS=180`. This does not change inference
 timeouts. Edge reconciliation preserves active loading allocations across slow
 state queries and ignores observations superseded by callbacks or reallocations.
+
+## Dual CUDA closeout-v1
+
+On the single-slot A100/nss-d deployment use ADMISSION_GPU_ID=0 to require a fresh matched used/free sample for GPU 0 on both machines, first at admission and again before dispatch. Missing or ambiguous data blocks loading. The two hosts must share a clock reference. TASK_SCOPED_UNLOAD=true requires both runtimes to support task-specific release. Keep the same deployment-local integrity setting on both roles. MODEL_IDLE_SECONDS=1200 and MODEL_IDLE_WAITING_SECONDS=300 release idle completed tasks after 20 minutes or 5 minutes with another session waiting. A zero MODEL_IDLE_SECONDS disables this maintenance step. Session heartbeat is independent. Enable only after the runtimes have been upgraded. RUNTIME_RELEASE_GRACE_SECONDS=0 disables warm model retention after logout.

@@ -14,6 +14,10 @@ def env_bool(name: str, default: bool = False) -> bool:
 
 
 class Settings:
+    ADMISSION_GPU_ID = os.getenv("ADMISSION_GPU_ID", "").strip()
+    MODEL_IDLE_SECONDS = int(os.getenv("MODEL_IDLE_SECONDS", "0"))
+    MODEL_IDLE_WAITING_SECONDS = int(os.getenv("MODEL_IDLE_WAITING_SECONDS", "300"))
+    TASK_SCOPED_UNLOAD = env_bool("TASK_SCOPED_UNLOAD", False)
     SECRET_KEY: str = os.getenv("SECRET_KEY", "default-fallback-secret")
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_HOURS: int = 24

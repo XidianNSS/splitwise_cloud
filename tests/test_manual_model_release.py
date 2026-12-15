@@ -86,7 +86,24 @@ class ManualModelReleaseTests(unittest.IsolatedAsyncioTestCase):
         )
         self.addAsyncCleanup(self.client.aclose)
 
-    async def _unload(self, slot, *, reason, expected_task_id):
+    async def test_idle_uses_real_activity_and_preserves_session(self):
+        from app.services.manual_model_release import reclaim_idle_models, settings
+        import time
+        self.db.get(ScheduleTask, "task").updated_at = datetime.utcnow() - timedelta(hours=1)
+        self.db.commit()
+        with patch.object(settings, "MODEL_IDLE_SECONDS", 60):
+            self.states["edge"]["last_used_at"] = time.time()
+            self.assertEqual(await reclaim_idle_models(self.db), 0)
+            self.states["edge"]["last_used_at"] -= 90
+            self.states["cloud"]["pending_request_count"] = 1
+            self.assertEqual(await reclaim_idle_models(self.db), 0)
+            self.request.assert_not_awaited()
+            self.states["cloud"]["pending_request_count"] = 0
+            self.assertEqual(await reclaim_idle_models(self.db), 1)
+            self.assertEqual(self.db.query(EdgeSession).one().status, "active")
+            self.assertTrue(all(c.kwargs["idle_before"] > 0 for c in self.request.await_args_list))
+
+    async def _unload(self, slot, *, reason, expected_task_id, idle_before=None):
         self.assertEqual(expected_task_id, "task")
         self.assertEqual(slot.slot_state, "unloading")
         self.states[slot.role].update(task_id=None, ready=False, model_type=None)

@@ -132,6 +132,15 @@ class DeepSeek8BSchedulerTest(unittest.TestCase):
         call.assert_awaited_once_with("task", self.name, payload)
         self.assertEqual(result, {"ok": True})
 
+    def test_no_admission_when_telemetry_unknown(self):
+        with patch("app.services.runtime_startup_admission.settings.MODEL_STARTUP_RESOURCE_CHECK_ENABLED", True):
+            for metrics in ({}, {"gpu_mem_total_mb": 1, "gpu_mem_used_mb": 0}, {"gpu_mem_total_mb": 81920}):
+                failures = check_runtime_startup_resources(
+                    model_type_key=self.key, edge_metrics=metrics,
+                    cloud_metrics={"gpu_mem_total_mb": 81920, "gpu_mem_used_mb": 0},
+                )
+                self.assertEqual(len(failures), 1)
+
     def test_admission_reserves_more_than_the_weights_alone(self):
         with patch("app.services.runtime_startup_admission.settings.MODEL_STARTUP_RESOURCE_CHECK_ENABLED", True):
             self.assertEqual(check_runtime_startup_resources(
@@ -140,8 +149,8 @@ class DeepSeek8BSchedulerTest(unittest.TestCase):
                 cloud_metrics={"gpu_mem_total_mb": 65536, "gpu_mem_used_mb": 4096},
             ), [])
             for role in ("edge", "cloud"):
-                metrics = {"edge": {"gpu_mem_total_mb": 65536}, "cloud": {"gpu_mem_total_mb": 65536}}
-                metrics[role] = {"gpu_mem_total_mb": 16000}
+                metrics = {"edge": {"gpu_mem_total_mb": 65536, "gpu_mem_used_mb": 0}, "cloud": {"gpu_mem_total_mb": 65536, "gpu_mem_used_mb": 0}}
+                metrics[role] = {"gpu_mem_total_mb": 16000, "gpu_mem_used_mb": 0}
                 failures = check_runtime_startup_resources(
                     model_type_key=self.key, edge_metrics=metrics["edge"], cloud_metrics=metrics["cloud"],
                 )

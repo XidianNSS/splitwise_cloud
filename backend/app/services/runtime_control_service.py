@@ -28,7 +28,7 @@ async def fetch_runtime_state(slot: RuntimeSlot, *, timeout: float = 5.0) -> dic
 
 
 async def request_runtime_unload(
-    slot: RuntimeSlot, *, reason: str, timeout: float = 10.0, expected_task_id: str | None = None,
+    slot: RuntimeSlot, *, reason: str, timeout: float = 10.0, expected_task_id: str | None = None, idle_before: float | None = None,
 ) -> dict:
     if not slot.control_url:
         raise RuntimeError(f"runtime slot {slot.slot_id} 缺少 control_url")
@@ -41,6 +41,8 @@ async def request_runtime_unload(
             raise RuntimeError("RUNTIME_INTEGRITY_TOKEN 未配置")
         path = "/release_model"
         request = {"expected_task_id": expected_task_id}
+        if idle_before is not None:
+            request["idle_before"] = idle_before
         headers["Authorization"] = f"Bearer {token}"
     async with httpx.AsyncClient(trust_env=False) as client:
         response = await client.post(f"{base_url}{path}", json=request, headers=headers, timeout=timeout)
@@ -55,6 +57,7 @@ async def unload_runtime_slot(
     reason: str,
     timeout: float = 10.0,
     preserve_reservation: bool = False,
+    observed_task_id: str | None = None,
 ) -> dict:
     if not slot.control_url:
         raise RuntimeError(f"runtime slot {slot.slot_id} 缺少 control_url")
@@ -76,7 +79,15 @@ async def unload_runtime_slot(
         model_state="draining",
         last_used_at=datetime.utcnow(),
     )
-    payload = await request_runtime_unload(slot, reason=reason, timeout=timeout)
+    if settings.TASK_SCOPED_UNLOAD:
+        expected = observed_task_id if preserve_reservation else slot.task_id or observed_task_id
+        if not expected:
+            raise RuntimeError("Cannot release runtime without its task identity")
+        payload = await request_runtime_unload(slot, reason=reason, timeout=timeout, expected_task_id=expected)
+        if payload.get("unloaded") is not True or payload.get("task_id") != expected:
+            raise RuntimeError("Runtime did not confirm task release")
+    else:
+        payload = await request_runtime_unload(slot, reason=reason, timeout=timeout)
     idle_deadline = None
     process_idle_deadline = None
     if bool(getattr(slot, "spawned_by_scheduler", 0)):

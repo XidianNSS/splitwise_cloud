@@ -70,7 +70,15 @@ class ReleaseMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.clock.side_effect = (0.0, 45.0)
         failures = await self.check()
         self.assertIn("free_gpu_mem_mb=12000.00", failures[0])
-        self.assertIn("required=20480.00", failures[0])
+        self.assertIn("required=24576.00", failures[0])
+
+    async def test_qwen_fp32_workspace_boundary(self):
+        self.recent.side_effect = None
+        self.recent.return_value = None
+        self.metrics["cloud"] = gpu_metrics(24575)
+        self.assertTrue(await self.check())
+        self.metrics["cloud"] = gpu_metrics(24576)
+        self.assertEqual(await self.check(), [])
 
     async def test_missing_post_release_sample_does_not_allow_dispatch(self):
         self.fetch.return_value = gpu_metrics(31000, sampled_at=99.0)
