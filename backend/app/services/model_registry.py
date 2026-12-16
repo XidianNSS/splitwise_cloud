@@ -5,6 +5,13 @@ from app.core.config import settings
 
 
 MODEL_REGISTRY = {
+    "deepseek-coder-33b-base": {
+        "architecture": "llama", "num_hidden_layers": 62, "num_attention_heads": 56,
+        "num_key_value_heads": 8, "head_dim": 128, "hidden_size": 7392,
+        "intermediate_size": 19200, "vocab_size": 32256,
+        "deployment_mode": "encrypted", "strategy_kind": "fixed_layer_wise",
+        "edge_min_free_gpu_mem_mb": 8192, "cloud_min_free_gpu_mem_mb": 73728,
+    },
     "erlangshen-megatronbert-3.9b-chinese": {
         "architecture": "megatron-bert", "capability": "embeddings",
         "capabilities": ["embeddings", "text_classification"],
@@ -94,6 +101,7 @@ MODEL_REGISTRY = {
 
 
 MODEL_CANONICAL_NAMES = {
+    "deepseek-coder-33b-base": "DeepSeek-Coder-33B-base",
     "erlangshen-megatronbert-3.9b-chinese": "Erlangshen-MegatronBert-3.9B-Chinese",
     "qwen2.5-7b-instruct": "Qwen2.5-7B-Instruct",
     "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
@@ -105,6 +113,7 @@ MODEL_CANONICAL_NAMES = {
 }
 
 MODEL_RUNTIME_NAMES = {
+    "deepseek-coder-33b-base": "deepseek-coder-33b-base",
     "erlangshen-megatronbert-3.9b-chinese": "Erlangshen-MegatronBert-3.9B-Chinese",
     "qwen2.5-7b-instruct": "Qwen2.5-7B-Instruct",
     "llama-3.2-1b-instruct": "Llama-3.2-1B-Instruct",
@@ -118,6 +127,8 @@ MODEL_RUNTIME_NAMES = {
 
 def is_model_disabled(model_type: str) -> bool:
     key = (model_type or "").strip().lower()
+    if key == "deepseek-coder-33b-base" and key not in fixed_generation_strategy_files():
+        return True
     if key == "erlangshen-megatronbert-3.9b-chinese" and not settings.ERLANGSHEN_ENCODER_ENABLED:
         return True
     return key in settings.DISABLED_MODEL_TYPES

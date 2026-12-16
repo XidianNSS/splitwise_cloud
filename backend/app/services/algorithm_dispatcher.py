@@ -115,6 +115,8 @@ def normalize_algorithm_decision(model_type: str, payload: dict) -> dict:
         layer_id = _require_policy_integer(raw_layer.get("layer_id"), "layer_id")
         ffn_assignment = _require_policy_integer(raw_layer.get("ffn_assignment"), "ffn_assignment")
         if spec.get("strategy_kind") == "fixed_layer_wise":
+            if model_key == "deepseek-coder-33b-base" and head_assignments != [0] * 7 + [1] * 49:
+                raise ValueError("DeepSeek Coder OSNIP requires the fixed 7/49 head layout")
             group_size = spec["num_attention_heads"] // spec["num_key_value_heads"]
             if set(head_assignments) != {0, 1} or any(
                 len(set(head_assignments[start:start + group_size])) != 1

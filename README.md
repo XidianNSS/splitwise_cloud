@@ -281,6 +281,20 @@ Large expanded deliveries need node loading confirmation windows
 timeouts. Edge reconciliation preserves active loading allocations across slow
 state queries and ignores observations superseded by callbacks or reallocations.
 
+## 可选的 DeepSeek-Coder-33B-base 混淆部署
+
+在 `FIXED_GENERATION_STRATEGY_FILES` 现有 JSON 映射中增加键
+`DeepSeek-Coder-33B-base`，值为调度机上
+`ModelSplit/configs/deepseek_coder_33b_osnip_fixed.json` 的绝对路径。
+缺少此映射时，该模型默认不出现在目录中。运行时登记名为
+`deepseek-coder-33b-base`。固定策略要求每层端侧 7 个 Q 头、云侧 49 个 Q 头，
+FFN 全在云侧。端、云空闲显存准入下限分别为 8192 MiB 和 73728 MiB。
+
+端云使用不同物理卡号时，可设置 `ADMISSION_GPU_ID=0` 和
+`ADMISSION_CLOUD_GPU_ID=1`，分别检查端侧 0 号卡与云侧 1 号卡。
+云侧配置留空时沿用前者。该配置只选择准入指标，实际进程的 CUDA 设备绑定
+及监控采集目标需与对应物理卡一致。
+
 ## Dual CUDA closeout-v1
 
 On the single-slot A100/nss-d deployment use ADMISSION_GPU_ID=0 to require a fresh matched used/free sample for GPU 0 on both machines, first at admission and again before dispatch. Missing or ambiguous data blocks loading. The two hosts must share a clock reference. TASK_SCOPED_UNLOAD=true requires both runtimes to support task-specific release. Keep the same deployment-local integrity setting on both roles. MODEL_IDLE_SECONDS=1200 and MODEL_IDLE_WAITING_SECONDS=300 release idle completed tasks after 20 minutes or 5 minutes with another session waiting. A zero MODEL_IDLE_SECONDS disables this maintenance step. Session heartbeat is independent. Enable only after the runtimes have been upgraded. RUNTIME_RELEASE_GRACE_SECONDS=0 disables warm model retention after logout.
