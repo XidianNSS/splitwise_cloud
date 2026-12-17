@@ -105,6 +105,8 @@ class Settings:
     )
     # Optional JSON object: generation-model name -> absolute local partition JSON.
     # An empty mapping preserves dynamic policy requests for generation models.
+    SPLIT_STRATEGY_MODES = os.getenv("SPLIT_STRATEGY_MODES", "{}")
+    POLICY_PROMPT_LEN = int(os.getenv("POLICY_PROMPT_LEN", "96"))
     FIXED_GENERATION_STRATEGY_FILES: str = os.getenv("FIXED_GENERATION_STRATEGY_FILES", "{}")
     NETWORK_PING_COUNT: int = int(os.getenv("NETWORK_PING_COUNT", 4))
     NETWORK_PING_TIMEOUT_SECONDS: float = float(os.getenv("NETWORK_PING_TIMEOUT_SECONDS", 1.0))

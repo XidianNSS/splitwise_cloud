@@ -1,5 +1,7 @@
+import hashlib
 import json
 import logging
+from time import perf_counter
 
 import httpx
 
@@ -8,18 +10,21 @@ from app.services.model_registry import (
     MODEL_REGISTRY,
     build_fixed_runtime_decision,
     fixed_generation_strategy_files,
-    uses_fixed_runtime_strategy,
+    DYNAMIC_MODELS, strategy_mode,
     resolve_model_type_key,
 )
 
 logger = logging.getLogger("AlgorithmDispatcher")
 
 POLICY_MODEL_IDENTIFIERS = {
+    "llama-3.2-1b-instruct": "meta-llama/Llama-3.2-1B-Instruct",
+    "qwen2.5-7b-instruct": "Qwen/Qwen2.5-7B-Instruct",
+    "erlangshen-megatronbert-3.9b-chinese": "IDEA-CCNL/Erlangshen-MegatronBert-3.9B-Chinese",
     "llama-3.2-3b": "meta-llama/Llama-3.2-3B",
     "llama-3.2-3b-instruct": "meta-llama/Llama-3.2-3B-Instruct",
 }
 
-DEFAULT_PROMPT_LEN = 96
+DEFAULT_PROMPT_LEN = settings.POLICY_PROMPT_LEN
 
 
 def _require_policy_integer(value: object, field_name: str) -> int:
@@ -48,27 +53,30 @@ def build_algorithm_request_payload(
     cloud_metrics: dict,
     network_metrics: dict,
     edge_storage_limit_gb: float,
+    task_id: str | None = None,
+    prompt_len: int | None = None,
 ) -> dict:
     model_spec = MODEL_REGISTRY[model_type_key]
+    length = DEFAULT_PROMPT_LEN if prompt_len is None else prompt_len
+    if type(length) is not int or length <= 0:
+        raise ValueError("prompt_len must be a positive integer")
+    dimensions = {k: model_spec[k] for k in ("num_hidden_layers", "num_attention_heads")}
+    if model_type_key in DYNAMIC_MODELS:
+        dimensions["num_key_value_heads"] = model_spec.get("num_key_value_heads", dimensions["num_attention_heads"])
     return {
         "model_type": POLICY_MODEL_IDENTIFIERS.get(model_type_key, model_type),
-        "prompt_len": DEFAULT_PROMPT_LEN,
+        "prompt_len": length,
+        **({"task_id": task_id, "prompt_source": "provided" if prompt_len else "estimated"} if task_id else {}),
         "env": {
             "edge": {
                 "device": normalize_device_runtime_label(edge_metrics),
-                "model_spec": {
-                    "num_hidden_layers": model_spec["num_hidden_layers"],
-                    "num_attention_heads": model_spec["num_attention_heads"],
-                },
+                "model_spec": dimensions.copy(),
                 "metrics": edge_metrics,
                 "storage_limit_gb": round(edge_storage_limit_gb, 2),
             },
             "cloud": {
                 "device": normalize_device_runtime_label(cloud_metrics),
-                "model_spec": {
-                    "num_hidden_layers": model_spec["num_hidden_layers"],
-                    "num_attention_heads": model_spec["num_attention_heads"],
-                },
+                "model_spec": dimensions.copy(),
                 "metrics": cloud_metrics,
             },
             "network": network_metrics,
@@ -76,7 +84,9 @@ def build_algorithm_request_payload(
     }
 
 
-def normalize_algorithm_decision(model_type: str, payload: dict) -> dict:
+def normalize_algorithm_decision(model_type: str, payload: dict, *, dynamic: bool = False) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Expected a policy response object")
     status = str(payload.get("status", "")).strip().lower()
     if status and status != "ok":
         raise ValueError(f"算法模块返回异常状态: {status}")
@@ -114,7 +124,20 @@ def normalize_algorithm_decision(model_type: str, payload: dict) -> dict:
             raise ValueError("算法模块返回的 attention head 数与模型规格不一致")
         layer_id = _require_policy_integer(raw_layer.get("layer_id"), "layer_id")
         ffn_assignment = _require_policy_integer(raw_layer.get("ffn_assignment"), "ffn_assignment")
-        if spec.get("strategy_kind") == "fixed_layer_wise":
+        if dynamic:
+            if ffn_assignment not in (0, 1):
+                raise ValueError("Dynamic FFN assignment must be binary")
+            if model_key == "erlangshen-megatronbert-3.9b-chinese":
+                n = head_assignments.count(0)
+                if not 4 <= n <= 22 or head_assignments != [0]*n + [1]*(40-n):
+                    raise ValueError("Invalid Erlangshen attention prefix")
+            else:
+                group = spec["num_attention_heads"] // spec["num_key_value_heads"]
+                if set(head_assignments) != {0, 1} or any(
+                    len(set(head_assignments[i:i+group])) != 1 for i in range(0, len(head_assignments), group)
+                ):
+                    raise ValueError("Dynamic strategy must preserve complete GQA groups on both peers")
+        elif spec.get("strategy_kind") == "fixed_layer_wise":
             if model_key == "deepseek-coder-33b-base" and head_assignments != [0] * 7 + [1] * 49:
                 raise ValueError("DeepSeek Coder OSNIP requires the fixed 7/49 head layout")
             group_size = spec["num_attention_heads"] // spec["num_key_value_heads"]
@@ -159,6 +182,21 @@ def normalize_algorithm_decision(model_type: str, payload: dict) -> dict:
         "model_type": model_type,
         "layer_partitions": normalized_layers,
     }
+    if dynamic:
+        meta = payload.get("decision", {})
+        if not isinstance(meta, dict):
+            raise ValueError("Invalid decision metadata")
+        layout = [{k: row[k] for k in ("layer_id", "head_assignments", "ffn_assignment")}
+                  for row in normalized_layers]
+        digest = hashlib.sha256(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if meta.get("partition_sha256", digest) != digest:
+            raise ValueError("Policy partition digest does not match the returned layers")
+        decision.update(partition_sha256=digest, strategy_kind="algorithm", strategy_source="dynamic_policy",
+                        capability=spec.get("capability", "generation"),
+                        deployment_mode=spec.get("deployment_mode", "standard"))
+        for field in ("candidate_id", "candidate_catalog_version"):
+            if isinstance(meta.get(field), str):
+                decision[field] = meta[field]
     if adjustments:
         decision["runtime_adjustments"] = adjustments
         logger.warning("策略经过 runtime 兼容调整: model=%s adjustments=%s", model_type, adjustments)
@@ -190,6 +228,7 @@ async def request_algorithm_decision(task_id: str, model_type: str, raw_input_js
         json.dumps(raw_input_json, ensure_ascii=False),
     )
 
+    start = perf_counter()
     async with httpx.AsyncClient(trust_env=False) as client:
         response = await client.post(
             settings.ALGORITHM_API_URL,
@@ -198,7 +237,15 @@ async def request_algorithm_decision(task_id: str, model_type: str, raw_input_js
         )
         response.raise_for_status()
 
-    decision_result = normalize_algorithm_decision(model_type, response.json())
+    mode = strategy_mode(resolve_model_type_key(model_type))
+    dynamic = mode in ("dynamic", "dynamic_with_fallback")
+    payload = response.json()
+    if dynamic and (not isinstance(payload, dict) or payload.get("task_id") != task_id
+                    or not payload.get("model_type") or payload.get("status") != "ok"):
+        raise ValueError("Invalid dynamic policy response or mismatched task_id")
+    decision_result = normalize_algorithm_decision(model_type, payload, dynamic=dynamic)
+    if dynamic:
+        decision_result["policy_latency_ms"] = round((perf_counter() - start) * 1000, 3)
     logger.info(
         "策略计算完成: task_id=%s, algorithm_result=%s",
         task_id,
@@ -207,37 +254,48 @@ async def request_algorithm_decision(task_id: str, model_type: str, raw_input_js
     return decision_result
 
 
+def fixed_decision(task_id: str, model_type: str, model_type_key: str) -> dict:
+    spec = MODEL_REGISTRY[model_type_key]
+    if spec.get("strategy_kind") == "fixed_bert_encoder":
+        return build_fixed_runtime_decision(model_type, model_type_key)
+    fixed_path = fixed_generation_strategy_files().get(model_type_key)
+    if fixed_path is None:
+        raise ValueError(f"模型缺少固定切分配置: {model_type}")
+    payload = json.loads(fixed_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Fixed generation strategy must contain a JSON object")
+    decision = normalize_algorithm_decision(model_type, payload)
+    decision.update(strategy_kind="fixed_layer_wise", capability="generation",
+                    deployment_mode=spec.get("deployment_mode", "standard"))
+    logger.info("使用本地固定切分配置: task_id=%s model=%s", task_id, model_type)
+    return decision
+
+
 async def resolve_runtime_decision(
     task_id: str,
     model_type: str,
     model_type_key: str,
     raw_input_json: dict,
 ) -> dict:
-    """Resolve a configured fixed layout, a fixed encoder protocol, or policy HTTP."""
-    fixed_path = fixed_generation_strategy_files().get(model_type_key)
-    if fixed_path is not None:
-        # Missing/malformed files are errors. Never silently fall back to HTTP.
-        payload = json.loads(fixed_path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("Fixed generation strategy must contain a JSON object")
-        decision = normalize_algorithm_decision(model_type, payload)
-        decision.update(
-            strategy_kind="fixed_layer_wise",
-            capability="generation",
-            deployment_mode=MODEL_REGISTRY[model_type_key].get("deployment_mode", "standard"),
-        )
-        logger.info("使用本地固定切分配置，跳过切分算法服务: task_id=%s model=%s", task_id, model_type)
+    mode = strategy_mode(model_type_key)
+    if mode == "fixed" or (mode == "legacy" and (
+        model_type_key in fixed_generation_strategy_files()
+        or MODEL_REGISTRY[model_type_key].get("strategy_kind", "").startswith("fixed_")
+    )):
+        return fixed_decision(task_id, model_type, model_type_key)
+    if mode != "legacy":
+        raw_input_json = {**raw_input_json, "task_id": task_id}
+    try:
+        if settings.NETWORK_ENABLE_IPERF3 and raw_input_json.get("env", {}).get("network", {}).get("estimated_bandwidth_mbps") is None:
+            raise ValueError("双向带宽实测不可用，无法请求动态切分策略")
+        return await request_algorithm_decision(task_id, model_type, raw_input_json)
+    except (httpx.HTTPError, ValueError) as exc:
+        if mode != "dynamic_with_fallback":
+            raise
+        # A resource rejection must not be bypassed with an unmeasured fixed split.
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 409:
+            raise
+        logger.warning("Dynamic policy fallback task_id=%s reason=%s", task_id, type(exc).__name__)
+        decision = fixed_decision(task_id, model_type, model_type_key)
+        decision.update(strategy_source="fixed_fallback", fallback_reason=type(exc).__name__)
         return decision
-    if uses_fixed_runtime_strategy(model_type_key):
-        if MODEL_REGISTRY[model_type_key].get("strategy_kind") == "fixed_layer_wise":
-            raise ValueError(f"模型缺少固定切分配置: {model_type}")
-        decision = build_fixed_runtime_decision(model_type, model_type_key)
-        logger.info(
-            "使用固定 runtime 协议，跳过切分算法服务: task_id=%s model=%s",
-            task_id,
-            model_type,
-        )
-        return decision
-    if settings.NETWORK_ENABLE_IPERF3 and raw_input_json["env"]["network"]["estimated_bandwidth_mbps"] is None:
-        raise ValueError("双向带宽实测不可用，无法请求动态切分策略")
-    return await request_algorithm_decision(task_id, model_type, raw_input_json)

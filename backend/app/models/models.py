@@ -60,6 +60,7 @@ class ScheduleTask(Base):
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     edge_message: Mapped[str] = mapped_column(String, default="等待边端模型加载")
     cloud_message: Mapped[str] = mapped_column(String, default="等待云端模型加载")
+    prompt_len: Mapped[int | None] = mapped_column(Integer, nullable=True)
     strategy_payload: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=datetime.utcnow)

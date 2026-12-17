@@ -37,6 +37,7 @@ def ensure_phase2_schema() -> None:
         "last_error": "ALTER TABLE runtime_slots ADD COLUMN last_error TEXT",
     }
     expected_task_columns = {
+        "prompt_len": "ALTER TABLE schedule_tasks ADD COLUMN prompt_len INTEGER",
         "edge_strategy_progress": "ALTER TABLE schedule_tasks ADD COLUMN edge_strategy_progress INTEGER DEFAULT 0",
         "edge_integrity_progress": "ALTER TABLE schedule_tasks ADD COLUMN edge_integrity_progress INTEGER DEFAULT 0",
         "edge_runtime_load_progress": "ALTER TABLE schedule_tasks ADD COLUMN edge_runtime_load_progress INTEGER DEFAULT 0",

@@ -3,7 +3,7 @@
 `DeepSeek-R1-Distill-Llama-8B` 和 `Meta-Llama-3.1-8B-Instruct` 都在调度模型目录中，
 用户可选择并触发调度。固定/动态策略决定如何取得分区，不改变模型可选性。
 
-默认 `FIXED_GENERATION_STRATEGY_FILES={}`，所有生成模型继续请求策略服务。
+默认 `FIXED_GENERATION_STRATEGY_FILES={}`。固定模型需要相应文件，其他模型沿用原路由。按模型覆盖见 [动态策略](DYNAMIC_POLICY.md)。
 需要临时固定时，在 backend 节点配置以下 JSON 映射（本例为 nss-d）：
 
 ```dotenv

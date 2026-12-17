@@ -1,5 +1,7 @@
 # splitwise_cloud
 
+[动态切分配置](docs/DYNAMIC_POLICY.md) 支持按模型启用同机 CPU 策略服务，未配置时保持原路由。
+
 `splitwise_cloud` 是 ModelSplit 边云推理系统的 scheduler/backend。它不执行推理，而是管理用户会话、策略计算、runtime slot、模型加载、完整性确认、任务进度和云端 decode 进程。
 
 ## 核心能力
@@ -179,7 +181,7 @@ BACKEND_ENV_FILE=backend/.env.local bash scripts/run_server.sh
 | `Qwen2.5-7B-Instruct` | 生成 | 本地固定 JSON |
 | `Erlangshen-MegatronBert-3.9B-Chinese` | 2816 维嵌入、中英文新闻四分类 | 内置 `fixed_bert_encoder`，48 层每层端云各 20 个注意力头 |
 
-正式调度用 `FIXED_GENERATION_STRATEGY_FILES` 指定三个生成模型的本地分区文件。文件缺失或非法时任务失败。四款正式模型都跳过 `8050`。旧适配和独立验证说明仍在文档目录中。
+正式调度用 `FIXED_GENERATION_STRATEGY_FILES` 指定三个生成模型的本地分区文件。文件缺失或非法时任务失败。未配置动态覆盖时，表中四款模型都跳过 `8050`。旧适配和独立验证说明仍在文档目录中。
 
 通过 `POST /api/v1/schedule/tasks/{task_id}/release` 可以释放当前会话已完成任务的两个模型槽位。调用携带 OpenWebUI token 和 `Session-Id`，活动请求期间返回 `409`，双端确认后释放 binding，既有登录会话保留。详见 [边端前端对接说明](docs/对接/EDGE_FRONTEND_INTEGRATION.md)。
 

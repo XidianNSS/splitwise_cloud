@@ -41,6 +41,7 @@ class DeviceCreate(BaseModel):
 class EdgeTriggerRequest(BaseModel):
     """边缘端发送给云端中枢的触发请求"""
     model_type: str
+    prompt_len: Optional[int] = Field(default=None, strict=True, gt=0)
 
 
 class LayerPartition(BaseModel):
@@ -70,6 +71,12 @@ class StrategyDisplayDecisionPayload(BaseModel):
     edge_head_count_total: int
     cloud_head_count_total: int
     strategy_kind: Optional[str] = None
+    strategy_source: Optional[str] = None
+    candidate_id: Optional[str] = None
+    candidate_catalog_version: Optional[str] = None
+    partition_sha256: Optional[str] = None
+    fallback_reason: Optional[str] = None
+    policy_latency_ms: Optional[float] = None
     capability: Optional[str] = None
     deployment_mode: Optional[str] = None
     runtime_adjustments: List[RuntimeStrategyAdjustment] = Field(default_factory=list)

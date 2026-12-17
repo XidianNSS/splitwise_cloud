@@ -95,6 +95,7 @@ async def collect_raw_json(
             openwebui_user_id=current_openwebui_user_id,
             edge_session=edge_session,
             requested_model_type=request.model_type,
+            prompt_len=request.prompt_len,
         )
 
 
@@ -199,6 +200,12 @@ async def get_schedule_task_strategy(
             "edge_head_count_total": display_summary["edge_head_count_total"],
             "cloud_head_count_total": display_summary["cloud_head_count_total"],
             "strategy_kind": decision.get("strategy_kind"),
+            "strategy_source": decision.get("strategy_source"),
+            "candidate_id": decision.get("candidate_id"),
+            "candidate_catalog_version": decision.get("candidate_catalog_version"),
+            "partition_sha256": decision.get("partition_sha256"),
+            "fallback_reason": decision.get("fallback_reason"),
+            "policy_latency_ms": decision.get("policy_latency_ms"),
             "capability": decision.get("capability"),
             "deployment_mode": decision.get("deployment_mode"),
             "runtime_adjustments": decision.get("runtime_adjustments", []),

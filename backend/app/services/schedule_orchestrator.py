@@ -916,6 +916,7 @@ async def accept_schedule_task(
     openwebui_user_id: str,
     edge_session: EdgeSession,
     requested_model_type: str,
+    prompt_len: int | None = None,
 ) -> dict:
     canonical_model_type = canonicalize_model_type(requested_model_type)
 
@@ -1002,7 +1003,7 @@ async def accept_schedule_task(
             edge_slot_id=edge_slot.slot_id,
             cloud_slot_id=None,
             allocated_cloud_slot_id=None,
-            model_type=canonical_model_type,
+            model_type=canonical_model_type, prompt_len=prompt_len,
             status="accepted",
             phase="strategy",
             phase_progress=0,
@@ -1028,7 +1029,7 @@ async def accept_schedule_task(
                 task_id,
                 openwebui_user_id,
                 edge_session.session_id,
-                {"model_type": canonical_model_type},
+                {"model_type": canonical_model_type, "prompt_len": prompt_len},
             )
         )
 
@@ -1057,7 +1058,7 @@ async def promote_next_queued_strategy_task() -> bool:
             next_task.task_id,
             next_task.openwebui_user_id,
             next_task.edge_session_id,
-            {"model_type": next_task.model_type},
+            {"model_type": next_task.model_type, "prompt_len": next_task.prompt_len},
         )
     )
     logger.info("已自动推进策略队列任务: task_id=%s", next_task.task_id)
@@ -1844,6 +1845,7 @@ async def process_schedule_task(task_id: str, openwebui_user_id: str, edge_sessi
         )
 
         raw_input_json = build_algorithm_request_payload(
+            task_id=task_id, prompt_len=trigger_payload.get("prompt_len"),
             model_type=model_type,
             model_type_key=model_type_key,
             edge_metrics=edge_metrics,

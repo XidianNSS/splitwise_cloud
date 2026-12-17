@@ -181,7 +181,33 @@ def fixed_generation_strategy_files() -> dict[str, Path]:
     return result
 
 
+DYNAMIC_MODELS = {
+    "llama-3.2-1b-instruct", "llama-3.2-3b-instruct",
+    "qwen2.5-7b-instruct", "erlangshen-megatronbert-3.9b-chinese",
+}
+
+
+def strategy_mode(model_type_key: str) -> str:
+    """Only explicit overrides change the legacy routes."""
+    raw = json.loads(settings.SPLIT_STRATEGY_MODES)
+    if not isinstance(raw, dict):
+        raise ValueError("SPLIT_STRATEGY_MODES must be a JSON object")
+    modes = {}
+    for name, mode in raw.items():
+        key = resolve_model_type_key(name)
+        if (key is None or key in modes or mode not in ("fixed", "dynamic", "dynamic_with_fallback")
+                or (mode != "fixed" and key not in DYNAMIC_MODELS)):
+            raise ValueError(f"Unsupported or duplicate split policy route: {name}={mode}")
+        modes[key] = mode
+    return modes.get(model_type_key, "legacy")
+
+
 def runtime_strategy_kind(model_type_key: str) -> str:
+    mode = strategy_mode(model_type_key)
+    if mode in ("dynamic", "dynamic_with_fallback"):
+        return "algorithm"
+    if mode == "fixed" and MODEL_REGISTRY[model_type_key].get("strategy_kind") != "fixed_bert_encoder":
+        return "fixed_layer_wise"
     configured = fixed_generation_strategy_files()
     if model_type_key in configured:
         return "fixed_layer_wise"
