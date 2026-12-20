@@ -27,7 +27,7 @@ class ReleaseMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.db = Mock()
         self.task = SimpleNamespace(task_id="qwen-reload")
         self.metrics = {"edge": gpu_metrics(24000), "cloud": gpu_metrics(16454)}
-        self.ips = {"edge": "10.144.144.5", "cloud": "10.144.144.6"}
+        self.ips = {"edge": "10.144.144.104", "cloud": "10.144.144.103"}
         self.release = RuntimeMemoryRelease(released_at=100.0, deadline=45.0)
         patches.enter_context(patch.object(orchestrator.settings, "MODEL_STARTUP_RESOURCE_CHECK_ENABLED", True))
         self.recent = patches.enter_context(patch.object(
@@ -83,7 +83,7 @@ class ReleaseMemoryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_post_release_sample_does_not_allow_dispatch(self):
         self.fetch.return_value = gpu_metrics(31000, sampled_at=99.0)
         self.clock.side_effect = (0.0, 45.0)
-        self.assertEqual(await self.check(), ["10.144.144.6 未取得释放后的显存监控样本"])
+        self.assertEqual(await self.check(), ["10.144.144.103 未取得释放后的显存监控样本"])
 
     async def test_recovers_cloud_only_if_fresh_edge_check_also_passes(self):
         self.fetch.side_effect = [

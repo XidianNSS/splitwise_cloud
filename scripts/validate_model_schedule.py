@@ -28,7 +28,7 @@ def main():
     parser.add_argument("--model-name", default="DeepSeek-R1-Distill-Llama-8B")
     parser.add_argument("--physical-npu", required=True, type=int)
     parser.add_argument("--base-port", type=int, default=28310)
-    parser.add_argument("--policy-url", default="http://10.144.144.6:8050/infer")
+    parser.add_argument("--policy-url", default="http://10.144.144.103:8050/infer")
     parser.add_argument("--output-root", type=Path, help="Artifact directory inside this clone's .private directory")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -121,7 +121,7 @@ def main():
         "DECODE_MODEL_REGISTRY_PATH": str(registry), "COORDINATOR_MODEL_REGISTRY_PATH": str(registry),
         "OPENAI_MODEL_REGISTRY_PATH": str(registry),
         "ALGORITHM_USE_MOCK": "false", "ALGORITHM_REAL_API_URL": args.policy_url,
-        "PROMETHEUS_URL": "http://127.0.0.1:9091", "ASCEND_IPS": "10.144.144.4",
+        "PROMETHEUS_URL": "http://127.0.0.1:9091", "ASCEND_IPS": "10.144.144.102",
         "NETWORK_PING_COUNT": "1", "MODELSPLIT_TRACE_LOGGING": "1",
     })
 
@@ -151,7 +151,7 @@ def main():
 from app.models.models import Device
 Base.metadata.create_all(engine)
 db=SessionLocal()
-db.add_all([Device(id='cloud',name='validation-cloud',value='10.144.144.4:9100|10.144.144.4:9500',device_type='cloud'),Device(id='validation-edge',name='validation-edge',value='10.144.144.4:9100|10.144.144.4:9500',device_type='edge')])
+db.add_all([Device(id='cloud',name='validation-cloud',value='10.144.144.102:9100|10.144.144.102:9500',device_type='cloud'),Device(id='validation-edge',name='validation-edge',value='10.144.144.102:9100|10.144.144.102:9500',device_type='edge')])
 db.commit();db.close()
 """
         subprocess.run([backend_python, "-c", seed], cwd=root / "backend", env=env, check=True)
@@ -201,7 +201,7 @@ uvicorn.run(app,host='127.0.0.1',port=settings.PORT)
             response = await client.get(base + "/api/v1/schedule/models", headers=headers)
             response.raise_for_status()
             assert any(m["model_type"] == args.model_name for m in response.json())
-            response = await client.post(base + "/api/v1/session/init", headers=headers, json={"edge_device_ip": "10.144.144.4"})
+            response = await client.post(base + "/api/v1/session/init", headers=headers, json={"edge_device_ip": "10.144.144.102"})
             response.raise_for_status()
             session_id = response.json()["session_id"]
             headers["Session-Id"] = session_id

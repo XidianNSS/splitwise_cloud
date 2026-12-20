@@ -107,7 +107,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "100 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\", instance=~\"^10.144.144.4:9100$\"}[1m])) * 100\r\n",
+          "expr": "100 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\", instance=~\"^10.144.144.102:9100$\"}[1m])) * 100\r\n",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -202,7 +202,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "label_replace(\r\n  (node_memory_MemTotal_bytes{instance=~\"10.144.144.4:.*\"} - node_memory_MemAvailable_bytes{instance=~\"10.144.144.4:.*\"}) / node_memory_MemTotal_bytes{instance=~\"10.144.144.4:.*\"} * 100,\r\n  \"device_name\", \"☁️ 云端节点 (Ascend 910B4 x2)\", \"instance\", \".*\"\r\n)\r\n\r\n",
+          "expr": "label_replace(\r\n  (node_memory_MemTotal_bytes{instance=~\"10.144.144.102:.*\"} - node_memory_MemAvailable_bytes{instance=~\"10.144.144.102:.*\"}) / node_memory_MemTotal_bytes{instance=~\"10.144.144.102:.*\"} * 100,\r\n  \"device_name\", \"☁️ 云端节点 (Ascend 910B4 x2)\", \"instance\", \".*\"\r\n)\r\n\r\n",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -296,7 +296,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "label_replace(rate(node_network_receive_bytes_total{device=~\"eth0|enp.*\", instance=~\"10.144.144.4:.*\"}[1m]), \"device_name\", \"☁️ 云端节点 (Ascend 910B4 x2)\", \"device\", \".*\")",
+          "expr": "label_replace(rate(node_network_receive_bytes_total{device=~\"eth0|enp.*\", instance=~\"10.144.144.102:.*\"}[1m]), \"device_name\", \"☁️ 云端节点 (Ascend 910B4 x2)\", \"device\", \".*\")",
           "legendFormat": "{{device}} 接收",
           "range": true,
           "refId": "A"
@@ -397,7 +397,7 @@
             "uid": "afgcokwvwho1sa"
           },
           "editorMode": "code",
-          "expr": "ascend_npu_hbm_usage_ratio{job=\"npu-metrics\", instance=\"10.144.144.4:9500\"} * 100",
+          "expr": "ascend_npu_hbm_usage_ratio{job=\"npu-metrics\", instance=\"10.144.144.102:9500\"} * 100",
           "legendFormat": "NPU {{npu_id}} 显存",
           "range": true,
           "refId": "A"
@@ -459,7 +459,7 @@
       "targets": [
         {
           "editorMode": "builder",
-          "expr": "ascend_npu_temperature_celsius{job=\"npu-metrics\", instance=\"10.144.144.4:9500\"}",
+          "expr": "ascend_npu_temperature_celsius{job=\"npu-metrics\", instance=\"10.144.144.102:9500\"}",
           "legendFormat": "NPU {{npu_id}}",
           "range": true,
           "refId": "A"

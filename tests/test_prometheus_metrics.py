@@ -23,7 +23,7 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
     async def test_multi_chip_metrics_use_chip_with_largest_free_memory(self) -> None:
         async def fake_query_prom(_client, query):
             for name, expected_query in prometheus_metrics.PROMETHEUS_QUERY_TEMPLATES["ascend"].items():
-                if expected_query.format(ip_regex="^10.144.144.4:.*") == query:
+                if expected_query.format(ip_regex="^10.144.144.102:.*") == query:
                     return {
                         "cpu": 11.0,
                         "mem": 22.0,
@@ -35,7 +35,7 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
 
         async def fake_query_prom_series(_client, query):
             formatted = {
-                name: template.format(ip_regex="^10.144.144.4:.*")
+                name: template.format(ip_regex="^10.144.144.102:.*")
                 for name, template in prometheus_metrics.PER_CHIP_QUERY_TEMPLATES["ascend"].items()
             }
             if query == formatted["util"]:
@@ -60,7 +60,7 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
             patch.object(prometheus_metrics, "query_prom", new=AsyncMock(side_effect=fake_query_prom)),
             patch.object(prometheus_metrics, "query_prom_series", new=AsyncMock(side_effect=fake_query_prom_series)),
         ):
-            metrics = await prometheus_metrics.fetch_metrics_from_prometheus("10.144.144.4")
+            metrics = await prometheus_metrics.fetch_metrics_from_prometheus("10.144.144.102")
 
         self.assertEqual(metrics["gpu_mem_used_mb"], 100.0)
         self.assertEqual(metrics["gpu_mem_total_mb"], 1000.0)
@@ -71,7 +71,7 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
     async def test_aggregate_metrics_are_kept_when_chip_metrics_are_unavailable(self) -> None:
         async def fake_query_prom(_client, query):
             for name, expected_query in prometheus_metrics.PROMETHEUS_QUERY_TEMPLATES["nvidia"].items():
-                if expected_query.format(ip_regex="^10.144.144.6:.*") == query:
+                if expected_query.format(ip_regex="^10.144.144.103:.*") == query:
                     return {
                         "cpu": 11.0,
                         "mem": 22.0,
@@ -86,7 +86,7 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
             patch.object(prometheus_metrics, "query_prom", new=AsyncMock(side_effect=fake_query_prom)),
             patch.object(prometheus_metrics, "query_prom_series", new=AsyncMock(return_value=[])),
         ):
-            metrics = await prometheus_metrics.fetch_metrics_from_prometheus("10.144.144.6")
+            metrics = await prometheus_metrics.fetch_metrics_from_prometheus("10.144.144.103")
 
         self.assertEqual(metrics["gpu_mem_used_mb"], 444.0)
         self.assertEqual(metrics["gpu_mem_total_mb"], 999.0)
@@ -94,7 +94,7 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metrics["chips"], [])
 
     async def test_forced_refresh_bypasses_cache_and_uses_original_sample_time(self):
-        ip = "10.144.144.6"
+        ip = "10.144.144.103"
         labels = {"instance": f"{ip}:9400", "gpu": "0"}
         queries = []
         create_client = httpx.AsyncClient
@@ -127,7 +127,7 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_FREE", queries[0])
 
     async def test_partial_or_unmatched_card_samples_cannot_confirm_capacity(self):
-        ip = "10.144.144.6"
+        ip = "10.144.144.103"
         labels = {"instance": f"{ip}:9400", "gpu": "0"}
         used = {"metric": {**labels, "__name__": "DCGM_FI_DEV_FB_USED"}, "values": [[100, "14000"]]}
         free = {"metric": {**labels, "__name__": "DCGM_FI_DEV_FB_FREE"}, "values": [[101, "18000"]]}
@@ -143,8 +143,8 @@ class PrometheusMetricsBestChipTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await prometheus_metrics.fetch_admission_memory_samples(ip), [])
 
     async def test_release_drops_affected_snapshots_and_blocks_late_cache_write(self):
-        ip = "10.144.144.6"
-        other_ip = "10.144.144.5"
+        ip = "10.144.144.103"
+        other_ip = "10.144.144.104"
         cache = prometheus_metrics.PrometheusMetricsCache()
         entered = asyncio.Event()
         finish = asyncio.Event()
