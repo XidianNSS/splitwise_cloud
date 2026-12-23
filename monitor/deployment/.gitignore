@@ -1,0 +1,13 @@
+/site.json
+/secret
+/grafana.ini
+/dist/
+/data/
+/logs/
+/backup/
+/plugins/
+/provisioning/
+/dashboards/
+/units/
+/gpu-metrics-temperature.py
+*.deb

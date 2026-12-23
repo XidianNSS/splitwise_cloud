@@ -197,9 +197,11 @@ Qwen 的混淆权重工件仍为 FP16。CUDA 在初始扰动后使用 FP32 激�
 
 ## 监控与调度指标
 
-Prometheus 不只是展示组件：scheduler 的资源预检查和算法请求依赖其 CPU、内存及
-逐卡 GPU/NPU 指标。正式调度前至少启动 Prometheus，并确保三台机器的
-node-exporter、两台边端的 DCGM exporter 和云端 Ascend exporter 可被抓取：
+正式 A100 云端与 nss-d 边端使用 [双机 Grafana 部署说明](monitor/deployment/README.md)。调度依赖 Prometheus 的实测样本完成资源预检查和策略请求。云端 Prometheus 监听回环 19091，调度页通过 3001 嵌入原有仪表板。启动后检查两端共四个采集目标及各设备面板。
+
+### 历史三机 Docker 环境
+
+以下命令供原昇腾云端和两个 CUDA 边端使用。不要在正式双机环境并行启动该配置。
 
 ```bash
 docker-compose --env-file monitor/.env -f monitor/docker-compose.yml up -d prometheus grafana
@@ -208,7 +210,7 @@ curl -fsS 'http://127.0.0.1:9091/api/v1/targets?state=active'
 curl -fsS http://127.0.0.1:3001/api/health
 ```
 
-正式云端的 3000 端口由 Open WebUI 使用，因此 Grafana 使用 3001。若 Prometheus
+三机配置中 Grafana 默认使用 3001。若 Prometheus
 不可达，指标查询会回退为诊断用默认值，但不能将这些值视为真实资源余量；正式模型
 调度前必须确认所有 node/GPU/NPU target 均为 `up`。
 
