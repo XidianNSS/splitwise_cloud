@@ -179,9 +179,10 @@ BACKEND_ENV_FILE=backend/.env.local bash scripts/run_server.sh
 | `Llama-3.2-1B-Instruct` | 生成 | 本地固定 JSON |
 | `Llama-3.2-3B-Instruct` | 生成 | 本地固定 JSON |
 | `Qwen2.5-7B-Instruct` | 生成 | 本地固定 JSON |
+| `DeepSeek-Coder-33B-base` | 基础模型代码补全，FP16 扩维混淆 | 固定 JSON，62 层，每层端云 7/49 个 Q 头 |
 | `Erlangshen-MegatronBert-3.9B-Chinese` | 2816 维嵌入、中英文新闻四分类 | 内置 `fixed_bert_encoder`，48 层每层端云各 20 个注意力头 |
 
-正式调度用 `FIXED_GENERATION_STRATEGY_FILES` 指定三个生成模型的本地分区文件。文件缺失或非法时任务失败。未配置动态覆盖时，表中四款模型都跳过 `8050`。旧适配和独立验证说明仍在文档目录中。
+正式调度用 `FIXED_GENERATION_STRATEGY_FILES` 指定四个生成模型的本地分区文件。文件缺失或非法时任务失败。未配置动态覆盖时，表中五款模型都跳过 `8050`。旧适配和独立验证说明仍在文档目录中。
 
 通过 `POST /api/v1/schedule/tasks/{task_id}/release` 可以释放当前会话已完成任务的两个模型槽位。调用携带 OpenWebUI token 和 `Session-Id`，活动请求期间返回 `409`，双端确认后释放 binding，既有登录会话保留。详见 [边端前端对接说明](docs/对接/EDGE_FRONTEND_INTEGRATION.md)。
 
@@ -285,7 +286,13 @@ Large expanded deliveries need node loading confirmation windows
 timeouts. Edge reconciliation preserves active loading allocations across slow
 state queries and ignores observations superseded by callbacks or reallocations.
 
-## 可选的 DeepSeek-Coder-33B-base 混淆部署
+## DeepSeek-Coder-33B-base 双机正式部署
+
+对应发布 `coder33-20261224`。聊天选择器按运行时和调度目录的交集显示四款生成模型，Erlangshen 仍在文本工作台。Coder 为代码补全基础模型，不启用 FastKV。云端只放公开扩维权重，端侧 Prefill 持有私有置换和 OSNIP，Coordinator 可使用本机置换还原输出。OpenAI 角色和 Decode 不得登记端侧私有文件。
+
+在已有双机部署根目录使用 `python3 -B scripts/prepare_coder33.py "$FINGERPRINT" "$OUTPUT"`（脚本位置按实际路径指定）。指纹来自已核验的配对工件，输出为本机新建的私有暂存目录。脚本读取本机 `releases/ds33-fp16/verified.json` 与候选角色登记，仅向原正式配置追加 33B，校验 FP16、7392 维、分区和角色边界。保留正式端口、原四款登记、GPU 绑定和并发设置。云端托管进程启动等待至少 480 秒，Prefill 及云端确认等待至少 600 秒。其他部署仍须显式启用，不自动扫描模型目录。
+
+发布前备份两端配置、版本清单及调度数据库，确认服务已停且无任务。将生成的配置随新发布清单一起应用，勿直接覆盖运行中服务。两端从部署根目录执行 `python3 releases/coder33-20261224/release.py verify`。同目录 `ops.py` 沿用 GPU 占用保护，先端后云启动。核对目录和双端任务、工件指纹、实际补全及释放。回退前释放并先云后端停止，再在两端执行该版本 `release.py rollback`。本机私有配置、模型工件、数据库及备份不纳入 Git。
 
 在 `FIXED_GENERATION_STRATEGY_FILES` 现有 JSON 映射中增加键
 `DeepSeek-Coder-33B-base`，值为调度机上
